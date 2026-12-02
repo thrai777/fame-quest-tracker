@@ -54,6 +54,16 @@ header h1 {
   white-space: nowrap;
 }
 
+.status-select {
+  font: inherit;
+  cursor: pointer;
+}
+
+.status-select:disabled {
+  cursor: wait;
+  opacity: 0.6;
+}
+
 .status-in_progress {
   background: #e8f3ff;
   border-color: #9ec7f5;

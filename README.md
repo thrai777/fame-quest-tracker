@@ -51,6 +51,7 @@ npm run dev   # http://localhost:5173
 |---|---|---|
 | GET | `/health` | ヘルスチェック |
 | GET | `/api/quests` | クエスト一覧 |
+| PATCH | `/api/quests/{id}` | クエストの状態変更（ボディ: `{"status": "completed"}` など） |
 
 ## テスト
 
@@ -62,8 +63,8 @@ go test ./...
 ## ロードマップ
 
 - [x] v0.0 プロジェクト雛形（ヘルスチェック＋クエスト一覧API）
-- [ ] クエストの状態変更・追加API
-- [x] Reactフロント（一覧画面）
+- [x] クエストの状態変更API（追加APIは今後）
+- [x] Reactフロント（一覧画面・状態切り替え）
 - [ ] 納品カウンタと名声レベル計算
 - [ ] JSONファイルへの永続化とエクスポート／インポート
 - [ ] Cloudflare Pages公開（v0.1）

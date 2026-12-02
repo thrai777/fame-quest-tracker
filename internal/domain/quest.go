@@ -12,6 +12,16 @@ const (
 	StatusFailed      Status = "failed"       // 失敗
 )
 
+// Valid reports whether s is one of the defined statuses.
+func (s Status) Valid() bool {
+	switch s {
+	case StatusNotAccepted, StatusInProgress, StatusCompleted, StatusFailed:
+		return true
+	default:
+		return false
+	}
+}
+
 // Delivery tracks progress for delivery quests (納入系クエスト),
 // e.g. 16 out of 30 vegetables delivered.
 type Delivery struct {
