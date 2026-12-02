@@ -77,7 +77,7 @@ export default function App() {
   const [quests, setQuests] = useState<Quest[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
-  const [updatingId, setUpdatingId] = useState<string | null>(null)
+  const [updatingIds, setUpdatingIds] = useState<Set<string>>(() => new Set())
   const [updateError, setUpdateError] = useState<string | null>(null)
 
   useEffect(() => {
@@ -97,7 +97,7 @@ export default function App() {
 
   const handleStatusChange = (quest: Quest, status: QuestStatus) => {
     if (status === quest.status) return
-    setUpdatingId(quest.id)
+    setUpdatingIds((prev) => new Set(prev).add(quest.id))
     setUpdateError(null)
     updateQuestStatus(quest.id, status)
       .then((updated) => {
@@ -110,7 +110,13 @@ export default function App() {
           e instanceof Error ? e.message : '状態の更新に失敗しました',
         )
       })
-      .finally(() => setUpdatingId(null))
+      .finally(() =>
+        setUpdatingIds((prev) => {
+          const next = new Set(prev)
+          next.delete(quest.id)
+          return next
+        }),
+      )
   }
 
   const inProgress = quests.filter((q) => q.status === 'in_progress')
@@ -145,7 +151,7 @@ export default function App() {
               <QuestCard
                 key={q.id}
                 quest={q}
-                updating={updatingId === q.id}
+                updating={updatingIds.has(q.id)}
                 onStatusChange={handleStatusChange}
               />
             ))}
