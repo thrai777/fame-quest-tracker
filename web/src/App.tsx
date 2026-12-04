@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import './App.css'
-import { fetchQuests } from './api'
+import { fetchQuests, updateQuestStatus } from './api'
 import type { Quest, QuestStatus } from './types'
 
 const STATUS_LABEL: Record<QuestStatus, string> = {
@@ -9,6 +9,8 @@ const STATUS_LABEL: Record<QuestStatus, string> = {
   completed: '完了',
   failed: '失敗',
 }
+
+const STATUS_OPTIONS = Object.keys(STATUS_LABEL) as QuestStatus[]
 
 function DeliveryProgress({ quest }: { quest: Quest }) {
   const d = quest.delivery
@@ -35,14 +37,30 @@ function DeliveryProgress({ quest }: { quest: Quest }) {
   )
 }
 
-function QuestCard({ quest }: { quest: Quest }) {
+interface QuestCardProps {
+  quest: Quest
+  updating: boolean
+  onStatusChange: (quest: Quest, status: QuestStatus) => void
+}
+
+function QuestCard({ quest, updating, onStatusChange }: QuestCardProps) {
   return (
     <li className="quest-card">
       <div className="quest-head">
         <span className="quest-name">{quest.name}</span>
-        <span className={`status status-${quest.status}`}>
-          {STATUS_LABEL[quest.status]}
-        </span>
+        <select
+          className={`status status-select status-${quest.status}`}
+          aria-label={`${quest.name}の状態`}
+          value={quest.status}
+          disabled={updating}
+          onChange={(e) => onStatusChange(quest, e.target.value as QuestStatus)}
+        >
+          {STATUS_OPTIONS.map((s) => (
+            <option key={s} value={s}>
+              {STATUS_LABEL[s]}
+            </option>
+          ))}
+        </select>
       </div>
       <div className="quest-meta">
         <span>{quest.points} pt</span>
@@ -59,6 +77,8 @@ export default function App() {
   const [quests, setQuests] = useState<Quest[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [updatingIds, setUpdatingIds] = useState<Set<string>>(() => new Set())
+  const [updateError, setUpdateError] = useState<string | null>(null)
 
   useEffect(() => {
     const controller = new AbortController()
@@ -74,6 +94,30 @@ export default function App() {
       })
     return () => controller.abort()
   }, [])
+
+  const handleStatusChange = (quest: Quest, status: QuestStatus) => {
+    if (status === quest.status) return
+    setUpdatingIds((prev) => new Set(prev).add(quest.id))
+    setUpdateError(null)
+    updateQuestStatus(quest.id, status)
+      .then((updated) => {
+        setQuests((prev) =>
+          prev.map((q) => (q.id === updated.id ? updated : q)),
+        )
+      })
+      .catch((e: unknown) => {
+        setUpdateError(
+          e instanceof Error ? e.message : '状態の更新に失敗しました',
+        )
+      })
+      .finally(() =>
+        setUpdatingIds((prev) => {
+          const next = new Set(prev)
+          next.delete(quest.id)
+          return next
+        }),
+      )
+  }
 
   const inProgress = quests.filter((q) => q.status === 'in_progress')
   const totalPoints = inProgress.reduce((sum, q) => sum + q.points, 0)
@@ -100,10 +144,16 @@ export default function App() {
             APIサーバー（go run ./cmd/server）が起動しているか確認してください。
           </p>
         )}
+        {updateError && <p className="error">{updateError}</p>}
         {!loading && !error && (
           <ul className="quest-list">
             {quests.map((q) => (
-              <QuestCard key={q.id} quest={q} />
+              <QuestCard
+                key={q.id}
+                quest={q}
+                updating={updatingIds.has(q.id)}
+                onStatusChange={handleStatusChange}
+              />
             ))}
           </ul>
         )}
