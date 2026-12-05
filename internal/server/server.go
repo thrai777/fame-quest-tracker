@@ -43,9 +43,12 @@ func (s *Server) handleListQuests(w http.ResponseWriter, r *http.Request) {
 }
 
 // updateQuestRequest is the body of PATCH /api/quests/{id}.
-// Only the status can be changed for now.
+// Both fields are optional, but at least one must be present:
+// status changes the quest status, collected sets the delivered
+// count of a delivery quest (clamped to [0, required]).
 type updateQuestRequest struct {
-	Status domain.Status `json:"status"`
+	Status    *domain.Status `json:"status"`
+	Collected *int           `json:"collected"`
 }
 
 func (s *Server) handleUpdateQuest(w http.ResponseWriter, r *http.Request) {
@@ -54,7 +57,11 @@ func (s *Server) handleUpdateQuest(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "リクエストボディが不正です")
 		return
 	}
-	if !req.Status.Valid() {
+	if req.Status == nil && req.Collected == nil {
+		writeError(w, http.StatusBadRequest, "変更内容がありません")
+		return
+	}
+	if req.Status != nil && !req.Status.Valid() {
 		writeError(w, http.StatusBadRequest, "status が不正です")
 		return
 	}
@@ -63,11 +70,21 @@ func (s *Server) handleUpdateQuest(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i := range s.quests {
-		if s.quests[i].ID == id {
-			s.quests[i].Status = req.Status
-			writeJSON(w, http.StatusOK, s.quests[i])
-			return
+		if s.quests[i].ID != id {
+			continue
 		}
+		if req.Collected != nil {
+			if s.quests[i].Delivery == nil {
+				writeError(w, http.StatusBadRequest, "納品クエストではありません")
+				return
+			}
+			s.quests[i].Delivery.SetCollected(*req.Collected)
+		}
+		if req.Status != nil {
+			s.quests[i].Status = *req.Status
+		}
+		writeJSON(w, http.StatusOK, s.quests[i])
+		return
 	}
 	writeError(w, http.StatusNotFound, "クエストが見つかりません")
 }

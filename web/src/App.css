@@ -100,6 +100,62 @@ header h1 {
 .delivery-text {
   font-size: 0.9rem;
   margin-bottom: 4px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.delivery-controls {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.delivery-controls button {
+  width: 28px;
+  height: 28px;
+  border: 1px solid #ccc;
+  border-radius: 6px;
+  background: #fff;
+  font-size: 1rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.delivery-controls button:disabled {
+  cursor: not-allowed;
+  opacity: 0.4;
+}
+
+.fame {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  margin-top: 8px;
+  padding: 10px 12px;
+  border: 1px solid #ddd;
+  border-radius: 8px;
+  background: #fafafa;
+  font-size: 0.9rem;
+}
+
+.fame-input {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.fame-input input {
+  width: 90px;
+  padding: 4px 6px;
+  border: 1px solid #ccc;
+  border-radius: 6px;
+  font: inherit;
+}
+
+.fame-level {
+  font-weight: 700;
 }
 
 .progress {
