@@ -39,6 +39,17 @@ func (d Delivery) Remaining() int {
 	return r
 }
 
+// SetCollected sets the collected count, clamped to [0, Required].
+func (d *Delivery) SetCollected(n int) {
+	if n < 0 {
+		n = 0
+	}
+	if n > d.Required {
+		n = d.Required
+	}
+	d.Collected = n
+}
+
 // Quest is a single fame quest (人助け).
 type Quest struct {
 	ID       string    `json:"id"`

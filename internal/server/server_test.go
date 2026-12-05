@@ -110,3 +110,60 @@ func TestUpdateQuestNotFound(t *testing.T) {
 		t.Fatalf("expected 404, got %d", rec.Code)
 	}
 }
+
+func deliveryQuestID() string {
+	for _, q := range domain.SeedQuests() {
+		if q.Delivery != nil {
+			return q.ID
+		}
+	}
+	return ""
+}
+
+func patchCollected(t *testing.T, s *Server, body string) domain.Quest {
+	t.Helper()
+	rec := patchQuest(t, s, deliveryQuestID(), body)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", rec.Code)
+	}
+	var updated domain.Quest
+	if err := json.NewDecoder(rec.Body).Decode(&updated); err != nil {
+		t.Fatalf("decode updated quest: %v", err)
+	}
+	return updated
+}
+
+func TestUpdateQuestCollected(t *testing.T) {
+	s := New(domain.SeedQuests())
+	updated := patchCollected(t, s, `{"collected":20}`)
+	if updated.Delivery == nil || updated.Delivery.Collected != 20 {
+		t.Errorf("expected collected 20, got %+v", updated.Delivery)
+	}
+}
+
+func TestUpdateQuestCollectedClamped(t *testing.T) {
+	s := New(domain.SeedQuests())
+	if got := patchCollected(t, s, `{"collected":100}`).Delivery.Collected; got != 30 {
+		t.Errorf("expected collected clamped to 30, got %d", got)
+	}
+	if got := patchCollected(t, s, `{"collected":-3}`).Delivery.Collected; got != 0 {
+		t.Errorf("expected collected clamped to 0, got %d", got)
+	}
+}
+
+func TestUpdateQuestCollectedOnNonDelivery(t *testing.T) {
+	s := New(domain.SeedQuests())
+	// 最初のシードは納品クエストではない
+	rec := patchQuest(t, s, domain.SeedQuests()[0].ID, `{"collected":1}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d", rec.Code)
+	}
+}
+
+func TestUpdateQuestEmptyPatch(t *testing.T) {
+	s := New(domain.SeedQuests())
+	rec := patchQuest(t, s, domain.SeedQuests()[0].ID, `{}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d", rec.Code)
+	}
+}
