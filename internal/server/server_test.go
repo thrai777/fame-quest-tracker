@@ -223,6 +223,20 @@ func TestUpdateQuestOversizedBody(t *testing.T) {
 	}
 }
 
+func TestUpdateQuestOversizedTrailingWhitespace(t *testing.T) {
+	s := New(domain.SeedQuests()) // シードは 16/30
+	// 有効な JSON の後ろに上限を超える空白だけを付けた場合も
+	// 400 になり、更新が適用されないこと。
+	body := `{"collectedDelta":1}` + strings.Repeat(" ", maxPatchBodyBytes)
+	rec := patchQuest(t, s, deliveryQuestID(), body)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d", rec.Code)
+	}
+	if got := patchCollected(t, s, `{"collectedDelta":0}`); got.Delivery.Collected != 16 {
+		t.Errorf("trailing-whitespace body must not apply: collected = %d; want 16", got.Delivery.Collected)
+	}
+}
+
 // TestConcurrentListAndUpdate exercises GET and PATCH in parallel.
 // Run with -race (as CI does) it fails if the list handler shares
 // mutable state (the Delivery pointer) with the update handler.

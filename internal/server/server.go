@@ -4,6 +4,7 @@ package server
 import (
 	"crypto/subtle"
 	"encoding/json"
+	"io"
 	"net/http"
 	"sync"
 
@@ -90,9 +91,22 @@ func (s *Server) handleUpdateQuest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	r.Body = http.MaxBytesReader(w, r.Body, maxPatchBodyBytes)
+	// Read the whole body first (one byte past the limit, so an
+	// over-limit body is detected) instead of decoding straight
+	// from the stream: Decode stops after the first JSON value,
+	// so trailing bytes past the limit would otherwise slip
+	// through and still apply the update.
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxPatchBodyBytes+1))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "リクエストボディが不正です")
+		return
+	}
+	if len(body) > maxPatchBodyBytes {
+		writeError(w, http.StatusBadRequest, "リクエストボディが大きすぎます")
+		return
+	}
 	var req updateQuestRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.Unmarshal(body, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "リクエストボディが不正です")
 		return
 	}

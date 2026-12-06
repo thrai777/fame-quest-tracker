@@ -1,6 +1,9 @@
 package domain
 
-import "testing"
+import (
+	"math"
+	"testing"
+)
 
 func TestFameProgressFor(t *testing.T) {
 	cases := []struct {
@@ -83,5 +86,15 @@ func TestDeliveryAddCollected(t *testing.T) {
 	d.AddCollected(-100)
 	if d.Collected != 0 {
 		t.Errorf("AddCollected(-100) = %d; want clamp to 0", d.Collected)
+	}
+}
+
+func TestDeliveryAddCollectedHugeDelta(t *testing.T) {
+	// math.MaxInt64 をそのまま加算するとオーバーフローして負数に
+	// なるため、残り必要数で飽和して Required になること。
+	d := &Delivery{Item: "野菜", Collected: 16, Required: 30}
+	d.AddCollected(math.MaxInt64)
+	if d.Collected != 30 {
+		t.Errorf("AddCollected(MaxInt64) = %d; want clamp to 30", d.Collected)
 	}
 }

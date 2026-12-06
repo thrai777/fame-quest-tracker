@@ -19,7 +19,10 @@ async function patchQuest(id: string, patch: QuestPatch): Promise<Quest> {
     'Content-Type': 'application/json',
   }
   // サーバー側で FQT_API_TOKEN が設定されている場合に合わせる
-  // （.env.local の VITE_API_TOKEN、未設定ならヘッダーは付けない）。
+  // （ローカル開発専用: .env.local の VITE_API_TOKEN、未設定なら
+  // ヘッダーは付けない。VITE_API_TOKEN はビルド後の JS に埋め込ま
+  // れるため、公開ビルドには設定しないこと。公開ビルドは PATCH が
+  // 401 になり閲覧のみになる）。
   const token = import.meta.env.VITE_API_TOKEN as string | undefined
   if (token) {
     headers['X-API-Token'] = token

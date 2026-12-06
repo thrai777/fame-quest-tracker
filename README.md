@@ -53,7 +53,9 @@ npm run dev   # http://localhost:5173
 | GET | `/api/quests` | クエスト一覧 |
 | PATCH | `/api/quests/{id}` | クエストの状態・納品個数の変更（ボディ: `{"status": "completed"}`、`{"collected": 17}`、または差分 `{"collectedDelta": 1}`） |
 
-PATCH はボディ上限 4KB。サーバーに環境変数 `FQT_API_TOKEN` を設定すると、PATCH に `X-API-Token` ヘッダー（同値）が必須になる（未設定なら認証なし。フロント側は `web/.env.local` の `VITE_API_TOKEN` に同値を入れる）。
+PATCH はボディ上限 4KB（末尾の空白も含めて判定）。サーバーに環境変数 `FQT_API_TOKEN` を設定すると、PATCH に `X-API-Token` ヘッダー（同値）が必須になる（未設定なら認証なし）。
+
+トークンはローカル開発専用。`web/.env.local` の `VITE_API_TOKEN` に同値を入れると、ローカルで動かすフロントから PATCH できる。ただし `VITE_API_TOKEN` はビルド後の JavaScript に埋め込まれるため、公開するフロントのビルドには絶対に設定しないこと。公開ビルドはトークンなし＝PATCH は 401 になるので、公開デモは閲覧のみになる。トークンなしで API を公開すると誰でも PATCH できてしまうので、公開運用する場合は Cloudflare Tunnel / Access などで API への到達自体を制限すること。
 
 ## テスト
 
