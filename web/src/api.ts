@@ -11,12 +11,22 @@ export async function fetchQuests(signal?: AbortSignal): Promise<Quest[]> {
 export interface QuestPatch {
   status?: QuestStatus
   collected?: number
+  collectedDelta?: number
 }
 
 async function patchQuest(id: string, patch: QuestPatch): Promise<Quest> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  }
+  // サーバー側で FQT_API_TOKEN が設定されている場合に合わせる
+  // （.env.local の VITE_API_TOKEN、未設定ならヘッダーは付けない）。
+  const token = import.meta.env.VITE_API_TOKEN as string | undefined
+  if (token) {
+    headers['X-API-Token'] = token
+  }
   const res = await fetch(`/api/quests/${id}`, {
     method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify(patch),
   })
   if (!res.ok) {
@@ -37,4 +47,13 @@ export function updateQuestCollected(
   collected: number,
 ): Promise<Quest> {
   return patchQuest(id, { collected })
+}
+
+// 納品個数を現在値からの差分で動かす。複数タブ・連打でも
+// サーバー側の現在値に加算されるため、更新が上書きで消えない。
+export function updateQuestCollectedDelta(
+  id: string,
+  delta: number,
+): Promise<Quest> {
+  return patchQuest(id, { collectedDelta: delta })
 }

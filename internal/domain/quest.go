@@ -50,6 +50,13 @@ func (d *Delivery) SetCollected(n int) {
 	d.Collected = n
 }
 
+// AddCollected moves the collected count by delta (may be negative),
+// clamped to [0, Required]. Applying deltas against the current value
+// keeps concurrent increments from overwriting each other.
+func (d *Delivery) AddCollected(delta int) {
+	d.SetCollected(d.Collected + delta)
+}
+
 // Quest is a single fame quest (人助け).
 type Quest struct {
 	ID       string    `json:"id"`

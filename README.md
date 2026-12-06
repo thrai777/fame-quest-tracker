@@ -51,7 +51,9 @@ npm run dev   # http://localhost:5173
 |---|---|---|
 | GET | `/health` | ヘルスチェック |
 | GET | `/api/quests` | クエスト一覧 |
-| PATCH | `/api/quests/{id}` | クエストの状態・納品個数の変更（ボディ: `{"status": "completed"}` や `{"collected": 17}`） |
+| PATCH | `/api/quests/{id}` | クエストの状態・納品個数の変更（ボディ: `{"status": "completed"}`、`{"collected": 17}`、または差分 `{"collectedDelta": 1}`） |
+
+PATCH はボディ上限 4KB。サーバーに環境変数 `FQT_API_TOKEN` を設定すると、PATCH に `X-API-Token` ヘッダー（同値）が必須になる（未設定なら認証なし。フロント側は `web/.env.local` の `VITE_API_TOKEN` に同値を入れる）。
 
 ## テスト
 

@@ -69,3 +69,19 @@ func TestDeliverySetCollected(t *testing.T) {
 		}
 	}
 }
+
+func TestDeliveryAddCollected(t *testing.T) {
+	d := &Delivery{Item: "野菜", Collected: 16, Required: 30}
+	d.AddCollected(1)
+	if d.Collected != 17 {
+		t.Errorf("AddCollected(1) = %d; want 17", d.Collected)
+	}
+	d.AddCollected(100)
+	if d.Collected != 30 {
+		t.Errorf("AddCollected(100) = %d; want clamp to 30", d.Collected)
+	}
+	d.AddCollected(-100)
+	if d.Collected != 0 {
+		t.Errorf("AddCollected(-100) = %d; want clamp to 0", d.Collected)
+	}
+}

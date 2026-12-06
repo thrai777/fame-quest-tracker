@@ -17,9 +17,17 @@ func main() {
 		port = "8080"
 	}
 
+	api := server.New(domain.SeedQuests())
+	if token := os.Getenv("FQT_API_TOKEN"); token != "" {
+		// 外部公開時は PATCH に X-API-Token ヘッダーを必須にする。
+		// 未設定ならローカル開発用に認証なしで動く。
+		api.SetAPIToken(token)
+		log.Print("API token authentication enabled for PATCH")
+	}
+
 	srv := &http.Server{
 		Addr:              ":" + port,
-		Handler:           server.New(domain.SeedQuests()).Handler(),
+		Handler:           api.Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 

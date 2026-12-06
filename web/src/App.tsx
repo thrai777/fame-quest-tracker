@@ -1,6 +1,10 @@
 import { useEffect, useState } from 'react'
 import './App.css'
-import { fetchQuests, updateQuestCollected, updateQuestStatus } from './api'
+import {
+  fetchQuests,
+  updateQuestCollectedDelta,
+  updateQuestStatus,
+} from './api'
 import { fameProgress, pointsToLevel } from './fame'
 import type { Quest, QuestStatus } from './types'
 
@@ -16,7 +20,7 @@ const STATUS_OPTIONS = Object.keys(STATUS_LABEL) as QuestStatus[]
 interface DeliveryProgressProps {
   quest: Quest
   updating: boolean
-  onDeliveryChange: (quest: Quest, collected: number) => void
+  onDeliveryChange: (quest: Quest, delta: number) => void
 }
 
 function DeliveryProgress({
@@ -40,7 +44,7 @@ function DeliveryProgress({
             type="button"
             aria-label={`${quest.name}：${d.item}を1つ減らす`}
             disabled={updating || d.collected <= 0}
-            onClick={() => onDeliveryChange(quest, d.collected - 1)}
+            onClick={() => onDeliveryChange(quest, -1)}
           >
             −
           </button>
@@ -48,7 +52,7 @@ function DeliveryProgress({
             type="button"
             aria-label={`${quest.name}：${d.item}を1つ増やす`}
             disabled={updating || d.collected >= d.required}
-            onClick={() => onDeliveryChange(quest, d.collected + 1)}
+            onClick={() => onDeliveryChange(quest, 1)}
           >
             ＋
           </button>
@@ -72,7 +76,7 @@ interface QuestCardProps {
   quest: Quest
   updating: boolean
   onStatusChange: (quest: Quest, status: QuestStatus) => void
-  onDeliveryChange: (quest: Quest, collected: number) => void
+  onDeliveryChange: (quest: Quest, delta: number) => void
 }
 
 function QuestCard({
@@ -164,8 +168,8 @@ export default function App() {
     applyUpdate(quest, updateQuestStatus(quest.id, status))
   }
 
-  const handleDeliveryChange = (quest: Quest, collected: number) => {
-    applyUpdate(quest, updateQuestCollected(quest.id, collected))
+  const handleDeliveryChange = (quest: Quest, delta: number) => {
+    applyUpdate(quest, updateQuestCollectedDelta(quest.id, delta))
   }
 
   const inProgress = quests.filter((q) => q.status === 'in_progress')

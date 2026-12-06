@@ -2,6 +2,7 @@
 package server
 
 import (
+	"crypto/subtle"
 	"encoding/json"
 	"net/http"
 	"sync"
@@ -9,16 +10,29 @@ import (
 	"github.com/thrai777/fame-quest-tracker/internal/domain"
 )
 
+// maxPatchBodyBytes caps PATCH request bodies; a status/count update
+// is a tiny JSON document, so anything larger is a client error.
+const maxPatchBodyBytes = 4096
+
 // Server serves the API. It currently keeps quests in memory;
 // persistence will be added behind this boundary later.
 type Server struct {
-	mu     sync.RWMutex
-	quests []domain.Quest
+	mu       sync.RWMutex
+	quests   []domain.Quest
+	apiToken string
 }
 
 // New creates a Server serving the given quests.
 func New(quests []domain.Quest) *Server {
 	return &Server{quests: quests}
+}
+
+// SetAPIToken enables token authentication for mutating requests.
+// When a token is set, PATCH requests must carry it in the
+// X-API-Token header. An empty token disables authentication,
+// which is the default for local development.
+func (s *Server) SetAPIToken(token string) {
+	s.apiToken = token
 }
 
 // Handler returns the HTTP routing table for the API.
@@ -37,28 +51,57 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleListQuests(w http.ResponseWriter, r *http.Request) {
 	s.mu.RLock()
 	quests := make([]domain.Quest, len(s.quests))
-	copy(quests, s.quests)
+	for i, q := range s.quests {
+		if q.Delivery != nil {
+			// Deep-copy the delivery so encoding the response can
+			// never race with a concurrent PATCH mutating it.
+			d := *q.Delivery
+			q.Delivery = &d
+		}
+		quests[i] = q
+	}
 	s.mu.RUnlock()
 	writeJSON(w, http.StatusOK, quests)
 }
 
 // updateQuestRequest is the body of PATCH /api/quests/{id}.
-// Both fields are optional, but at least one must be present:
+// All fields are optional, but at least one must be present:
 // status changes the quest status, collected sets the delivered
-// count of a delivery quest (clamped to [0, required]).
+// count of a delivery quest (clamped to [0, required]), and
+// collectedDelta moves the delivered count relative to the current
+// server-side value. collected and collectedDelta are exclusive.
 type updateQuestRequest struct {
-	Status    *domain.Status `json:"status"`
-	Collected *int           `json:"collected"`
+	Status         *domain.Status `json:"status"`
+	Collected      *int           `json:"collected"`
+	CollectedDelta *int           `json:"collectedDelta"`
+}
+
+func (s *Server) authorized(r *http.Request) bool {
+	if s.apiToken == "" {
+		return true
+	}
+	got := r.Header.Get("X-API-Token")
+	return subtle.ConstantTimeCompare([]byte(got), []byte(s.apiToken)) == 1
 }
 
 func (s *Server) handleUpdateQuest(w http.ResponseWriter, r *http.Request) {
+	if !s.authorized(r) {
+		writeError(w, http.StatusUnauthorized, "認証が必要です")
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, maxPatchBodyBytes)
 	var req updateQuestRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "リクエストボディが不正です")
 		return
 	}
-	if req.Status == nil && req.Collected == nil {
+	if req.Status == nil && req.Collected == nil && req.CollectedDelta == nil {
 		writeError(w, http.StatusBadRequest, "変更内容がありません")
+		return
+	}
+	if req.Collected != nil && req.CollectedDelta != nil {
+		writeError(w, http.StatusBadRequest, "collected と collectedDelta は同時に指定できません")
 		return
 	}
 	if req.Status != nil && !req.Status.Valid() {
@@ -73,12 +116,16 @@ func (s *Server) handleUpdateQuest(w http.ResponseWriter, r *http.Request) {
 		if s.quests[i].ID != id {
 			continue
 		}
-		if req.Collected != nil {
+		if req.Collected != nil || req.CollectedDelta != nil {
 			if s.quests[i].Delivery == nil {
 				writeError(w, http.StatusBadRequest, "納品クエストではありません")
 				return
 			}
-			s.quests[i].Delivery.SetCollected(*req.Collected)
+			if req.Collected != nil {
+				s.quests[i].Delivery.SetCollected(*req.Collected)
+			} else {
+				s.quests[i].Delivery.AddCollected(*req.CollectedDelta)
+			}
 		}
 		if req.Status != nil {
 			s.quests[i].Status = *req.Status

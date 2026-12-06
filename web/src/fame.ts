@@ -24,7 +24,9 @@ export function fameProgress(total: number): FameProgress {
 }
 
 // 指定レベルまであと何ptか（到達済み・範囲外は 0）。
+// fameProgress と同じ正規化（負数は 0、小数は切り捨て）を使う。
 export function pointsToLevel(total: number, level: number): number {
   if (level < 1 || level > MAX_FAME_LEVEL) return 0
-  return Math.max(0, FAME_THRESHOLDS[level - 1] - Math.max(0, total))
+  const t = Math.max(0, Math.floor(total))
+  return Math.max(0, FAME_THRESHOLDS[level - 1] - t)
 }
