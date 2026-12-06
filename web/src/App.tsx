@@ -1,6 +1,11 @@
 import { useEffect, useState } from 'react'
 import './App.css'
-import { fetchQuests, updateQuestStatus } from './api'
+import {
+  fetchQuests,
+  updateQuestCollectedDelta,
+  updateQuestStatus,
+} from './api'
+import { fameProgress, pointsToLevel } from './fame'
 import type { Quest, QuestStatus } from './types'
 
 const STATUS_LABEL: Record<QuestStatus, string> = {
@@ -12,7 +17,17 @@ const STATUS_LABEL: Record<QuestStatus, string> = {
 
 const STATUS_OPTIONS = Object.keys(STATUS_LABEL) as QuestStatus[]
 
-function DeliveryProgress({ quest }: { quest: Quest }) {
+interface DeliveryProgressProps {
+  quest: Quest
+  updating: boolean
+  onDeliveryChange: (quest: Quest, delta: number) => void
+}
+
+function DeliveryProgress({
+  quest,
+  updating,
+  onDeliveryChange,
+}: DeliveryProgressProps) {
   const d = quest.delivery
   if (!d) return null
   const remaining = Math.max(d.required - d.collected, 0)
@@ -20,8 +35,28 @@ function DeliveryProgress({ quest }: { quest: Quest }) {
   return (
     <div className="delivery">
       <div className="delivery-text">
-        {d.item} {d.collected}/{d.required}
-        {remaining > 0 ? `（あと ${remaining}）` : '（納品可能）'}
+        <span>
+          {d.item} {d.collected}/{d.required}
+          {remaining > 0 ? `（あと ${remaining}）` : '（納品可能）'}
+        </span>
+        <span className="delivery-controls">
+          <button
+            type="button"
+            aria-label={`${quest.name}：${d.item}を1つ減らす`}
+            disabled={updating || d.collected <= 0}
+            onClick={() => onDeliveryChange(quest, -1)}
+          >
+            −
+          </button>
+          <button
+            type="button"
+            aria-label={`${quest.name}：${d.item}を1つ増やす`}
+            disabled={updating || d.collected >= d.required}
+            onClick={() => onDeliveryChange(quest, 1)}
+          >
+            ＋
+          </button>
+        </span>
       </div>
       <div
         className="progress"
@@ -41,9 +76,15 @@ interface QuestCardProps {
   quest: Quest
   updating: boolean
   onStatusChange: (quest: Quest, status: QuestStatus) => void
+  onDeliveryChange: (quest: Quest, delta: number) => void
 }
 
-function QuestCard({ quest, updating, onStatusChange }: QuestCardProps) {
+function QuestCard({
+  quest,
+  updating,
+  onStatusChange,
+  onDeliveryChange,
+}: QuestCardProps) {
   return (
     <li className="quest-card">
       <div className="quest-head">
@@ -68,7 +109,11 @@ function QuestCard({ quest, updating, onStatusChange }: QuestCardProps) {
         {quest.deadline && <span>期日: {quest.deadline}</span>}
       </div>
       {quest.note && <div className="quest-note">{quest.note}</div>}
-      <DeliveryProgress quest={quest} />
+      <DeliveryProgress
+        quest={quest}
+        updating={updating}
+        onDeliveryChange={onDeliveryChange}
+      />
     </li>
   )
 }
@@ -95,11 +140,10 @@ export default function App() {
     return () => controller.abort()
   }, [])
 
-  const handleStatusChange = (quest: Quest, status: QuestStatus) => {
-    if (status === quest.status) return
+  const applyUpdate = (quest: Quest, request: Promise<Quest>) => {
     setUpdatingIds((prev) => new Set(prev).add(quest.id))
     setUpdateError(null)
-    updateQuestStatus(quest.id, status)
+    request
       .then((updated) => {
         setQuests((prev) =>
           prev.map((q) => (q.id === updated.id ? updated : q)),
@@ -107,7 +151,7 @@ export default function App() {
       })
       .catch((e: unknown) => {
         setUpdateError(
-          e instanceof Error ? e.message : '状態の更新に失敗しました',
+          e instanceof Error ? e.message : 'クエストの更新に失敗しました',
         )
       })
       .finally(() =>
@@ -119,8 +163,21 @@ export default function App() {
       )
   }
 
+  const handleStatusChange = (quest: Quest, status: QuestStatus) => {
+    if (status === quest.status) return
+    applyUpdate(quest, updateQuestStatus(quest.id, status))
+  }
+
+  const handleDeliveryChange = (quest: Quest, delta: number) => {
+    applyUpdate(quest, updateQuestCollectedDelta(quest.id, delta))
+  }
+
   const inProgress = quests.filter((q) => q.status === 'in_progress')
   const totalPoints = inProgress.reduce((sum, q) => sum + q.points, 0)
+
+  const [fameTotal, setFameTotal] = useState(4870)
+  const fame = fameProgress(fameTotal)
+  const toLevel8 = pointsToLevel(fameTotal, 8)
 
   return (
     <div className="app">
@@ -134,6 +191,28 @@ export default function App() {
             進行中 {inProgress.length} 件 ・ 獲得予定 {totalPoints} pt
           </p>
         )}
+        <div className="fame">
+          <label className="fame-input">
+            名声合計
+            <input
+              type="number"
+              min={0}
+              step={10}
+              value={fameTotal}
+              onChange={(e) => setFameTotal(Number(e.target.value) || 0)}
+            />
+            pt
+          </label>
+          <span className="fame-level">名声 Lv{fame.level}</span>
+          {fame.level < 12 ? (
+            <span>
+              Lv{fame.level + 1}まであと {fame.toNextLevel} pt
+            </span>
+          ) : (
+            <span>上限到達</span>
+          )}
+          {toLevel8 > 0 && <span>Lv8まであと {toLevel8} pt</span>}
+        </div>
       </header>
       <main>
         {loading && <p>読み込み中…</p>}
@@ -153,6 +232,7 @@ export default function App() {
                 quest={q}
                 updating={updatingIds.has(q.id)}
                 onStatusChange={handleStatusChange}
+                onDeliveryChange={handleDeliveryChange}
               />
             ))}
           </ul>
