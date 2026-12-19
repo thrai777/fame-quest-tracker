@@ -14,22 +14,26 @@ export interface QuestPatch {
   collectedDelta?: number
 }
 
-async function patchQuest(id: string, patch: QuestPatch): Promise<Quest> {
+// サーバー側で FQT_API_TOKEN が設定されている場合に合わせる
+// （ローカル開発専用: .env.local の VITE_API_TOKEN、未設定なら
+// ヘッダーは付けない。VITE_API_TOKEN はビルド後の JS に埋め込ま
+// れるため、公開ビルドには設定しないこと。公開ビルドは変更系
+// リクエストが 401 になり閲覧のみになる）。
+function authHeaders(): Record<string, string> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
   }
-  // サーバー側で FQT_API_TOKEN が設定されている場合に合わせる
-  // （ローカル開発専用: .env.local の VITE_API_TOKEN、未設定なら
-  // ヘッダーは付けない。VITE_API_TOKEN はビルド後の JS に埋め込ま
-  // れるため、公開ビルドには設定しないこと。公開ビルドは PATCH が
-  // 401 になり閲覧のみになる）。
   const token = import.meta.env.VITE_API_TOKEN as string | undefined
   if (token) {
     headers['X-API-Token'] = token
   }
+  return headers
+}
+
+async function patchQuest(id: string, patch: QuestPatch): Promise<Quest> {
   const res = await fetch(`/api/quests/${id}`, {
     method: 'PATCH',
-    headers,
+    headers: authHeaders(),
     body: JSON.stringify(patch),
   })
   if (!res.ok) {
@@ -59,4 +63,36 @@ export function updateQuestCollectedDelta(
   delta: number,
 ): Promise<Quest> {
   return patchQuest(id, { collectedDelta: delta })
+}
+
+export async function fetchFameTotal(): Promise<number> {
+  const res = await fetch('/api/fame')
+  if (!res.ok) {
+    throw new Error(`名声合計の取得に失敗しました (HTTP ${res.status})`)
+  }
+  const data = (await res.json()) as { total: number }
+  return data.total
+}
+
+export async function updateFameTotal(total: number): Promise<void> {
+  const res = await fetch('/api/fame', {
+    method: 'PUT',
+    headers: authHeaders(),
+    body: JSON.stringify({ total }),
+  })
+  if (!res.ok) {
+    throw new Error(`名声合計の保存に失敗しました (HTTP ${res.status})`)
+  }
+}
+
+// エクスポートした JSON テキストで全データを置き換える。
+export async function importState(jsonText: string): Promise<void> {
+  const res = await fetch('/api/import', {
+    method: 'POST',
+    headers: authHeaders(),
+    body: jsonText,
+  })
+  if (!res.ok) {
+    throw new Error(`インポートに失敗しました (HTTP ${res.status})`)
+  }
 }
