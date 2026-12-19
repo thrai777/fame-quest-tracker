@@ -1,7 +1,10 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import './App.css'
 import {
+  fetchFameTotal,
   fetchQuests,
+  importState,
+  updateFameTotal,
   updateQuestCollectedDelta,
   updateQuestStatus,
 } from './api'
@@ -124,6 +127,10 @@ export default function App() {
   const [error, setError] = useState<string | null>(null)
   const [updatingIds, setUpdatingIds] = useState<Set<string>>(() => new Set())
   const [updateError, setUpdateError] = useState<string | null>(null)
+  const [fameTotal, setFameTotal] = useState(4870)
+  const [fameLoaded, setFameLoaded] = useState(false)
+  const [dataMessage, setDataMessage] = useState<string | null>(null)
+  const importInputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
     const controller = new AbortController()
@@ -137,8 +144,30 @@ export default function App() {
         setError(e instanceof Error ? e.message : '不明なエラーが発生しました')
         setLoading(false)
       })
+    fetchFameTotal()
+      .then((total) => {
+        setFameTotal(total)
+        setFameLoaded(true)
+      })
+      .catch(() => {
+        // 取得できない場合は初期値のまま表示し、保存もしない
+      })
     return () => controller.abort()
   }, [])
+
+  // 名声合計の変更を少し待ってから保存する（入力途中の連打対策）。
+  // サーバーから読み込む前は保存しない（初期値で上書きしないため）。
+  useEffect(() => {
+    if (!fameLoaded) return
+    const timer = setTimeout(() => {
+      updateFameTotal(fameTotal).catch((e: unknown) => {
+        setUpdateError(
+          e instanceof Error ? e.message : '名声合計の保存に失敗しました',
+        )
+      })
+    }, 600)
+    return () => clearTimeout(timer)
+  }, [fameTotal, fameLoaded])
 
   const applyUpdate = (quest: Quest, request: Promise<Quest>) => {
     setUpdatingIds((prev) => new Set(prev).add(quest.id))
@@ -172,10 +201,33 @@ export default function App() {
     applyUpdate(quest, updateQuestCollectedDelta(quest.id, delta))
   }
 
+  const handleImportFile = async (file: File) => {
+    if (
+      !window.confirm(
+        '現在のデータをインポート内容で置き換えます。よろしいですか？',
+      )
+    ) {
+      return
+    }
+    setDataMessage(null)
+    setUpdateError(null)
+    try {
+      await importState(await file.text())
+      const [data, total] = await Promise.all([fetchQuests(), fetchFameTotal()])
+      setQuests(data)
+      setFameTotal(total)
+      setFameLoaded(true)
+      setDataMessage('インポートしました')
+    } catch (e: unknown) {
+      setUpdateError(
+        e instanceof Error ? e.message : 'インポートに失敗しました',
+      )
+    }
+  }
+
   const inProgress = quests.filter((q) => q.status === 'in_progress')
   const totalPoints = inProgress.reduce((sum, q) => sum + q.points, 0)
 
-  const [fameTotal, setFameTotal] = useState(4870)
   const fame = fameProgress(fameTotal)
   const toLevel8 = pointsToLevel(fameTotal, 8)
 
@@ -212,6 +264,30 @@ export default function App() {
             <span>上限到達</span>
           )}
           {toLevel8 > 0 && <span>Lv8まであと {toLevel8} pt</span>}
+        </div>
+        <div className="data-controls">
+          <a className="data-button" href="/api/export" download>
+            エクスポート
+          </a>
+          <button
+            type="button"
+            className="data-button"
+            onClick={() => importInputRef.current?.click()}
+          >
+            インポート
+          </button>
+          <input
+            ref={importInputRef}
+            type="file"
+            accept="application/json,.json"
+            hidden
+            onChange={(e) => {
+              const file = e.target.files?.[0]
+              e.target.value = ''
+              if (file) void handleImportFile(file)
+            }}
+          />
+          {dataMessage && <span className="data-message">{dataMessage}</span>}
         </div>
       </header>
       <main>

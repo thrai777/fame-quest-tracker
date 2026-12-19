@@ -158,6 +158,30 @@ header h1 {
   font-weight: 700;
 }
 
+.data-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  font-size: 0.9rem;
+}
+
+.data-button {
+  padding: 6px 12px;
+  border: 1px solid #ccc;
+  border-radius: 6px;
+  background: #fff;
+  color: inherit;
+  font: inherit;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.data-message {
+  color: #2e7d32;
+}
+
 .progress {
   height: 8px;
   background: #eee;

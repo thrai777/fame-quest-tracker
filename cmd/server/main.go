@@ -7,7 +7,6 @@ import (
 	"os"
 	"time"
 
-	"github.com/thrai777/fame-quest-tracker/internal/domain"
 	"github.com/thrai777/fame-quest-tracker/internal/server"
 )
 
@@ -17,12 +16,21 @@ func main() {
 		port = "8080"
 	}
 
-	api := server.New(domain.SeedQuests())
+	dataFile := os.Getenv("FQT_DATA_FILE")
+	if dataFile == "" {
+		dataFile = "data/quests.json"
+	}
+	api, err := server.NewWithDataFile(dataFile)
+	if err != nil {
+		log.Fatalf("データファイルを開けません: %v", err)
+	}
+	log.Printf("data file: %s", dataFile)
+
 	if token := os.Getenv("FQT_API_TOKEN"); token != "" {
-		// 外部公開時は PATCH に X-API-Token ヘッダーを必須にする。
+		// 外部公開時は変更系リクエストに X-API-Token ヘッダーを必須にする。
 		// 未設定ならローカル開発用に認証なしで動く。
 		api.SetAPIToken(token)
-		log.Print("API token authentication enabled for PATCH")
+		log.Print("API token authentication enabled for mutating requests")
 	}
 
 	srv := &http.Server{

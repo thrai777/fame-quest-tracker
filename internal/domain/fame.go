@@ -21,6 +21,10 @@ var FameThresholds = []int{
 // MaxFameLevel is the highest fame level.
 const MaxFameLevel = 12
 
+// SeedFameTotal is the author's cumulative fame total in the current
+// playthrough, used as the initial value before any data is saved.
+const SeedFameTotal = 4870
+
 // FameProgress describes where a cumulative fame total stands.
 type FameProgress struct {
 	Total       int `json:"total"`
