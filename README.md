@@ -51,7 +51,11 @@ npm run dev   # http://localhost:5173
 |---|---|---|
 | GET | `/health` | ヘルスチェック |
 | GET | `/api/quests` | クエスト一覧 |
-| PATCH | `/api/quests/{id}` | クエストの状態変更（ボディ: `{"status": "completed"}` など） |
+| PATCH | `/api/quests/{id}` | クエストの状態・納品個数の変更（ボディ: `{"status": "completed"}`、`{"collected": 17}`、または差分 `{"collectedDelta": 1}`） |
+
+PATCH はボディ上限 4KB（末尾の空白も含めて判定）。サーバーに環境変数 `FQT_API_TOKEN` を設定すると、PATCH に `X-API-Token` ヘッダー（同値）が必須になる（未設定なら認証なし）。
+
+トークンはローカル開発専用。`web/.env.local` の `VITE_API_TOKEN` に同値を入れると、ローカルで動かすフロントから PATCH できる。ただし `VITE_API_TOKEN` はビルド後の JavaScript に埋め込まれるため、公開するフロントのビルドには絶対に設定しないこと。公開ビルドはトークンなし＝PATCH は 401 になるので、公開デモは閲覧のみになる。トークンなしで API を公開すると誰でも PATCH できてしまうので、公開運用する場合は Cloudflare Tunnel / Access などで API への到達自体を制限すること。
 
 ## テスト
 
@@ -65,7 +69,7 @@ go test ./...
 - [x] v0.0 プロジェクト雛形（ヘルスチェック＋クエスト一覧API）
 - [x] クエストの状態変更API（追加APIは今後）
 - [x] Reactフロント（一覧画面・状態切り替え）
-- [ ] 納品カウンタと名声レベル計算
+- [x] 納品カウンタと名声レベル計算
 - [ ] JSONファイルへの永続化とエクスポート／インポート
 - [ ] Cloudflare Pages公開（v0.1）
 - [ ] 独自ドメイン＋Tunnel＋Access（v0.2）

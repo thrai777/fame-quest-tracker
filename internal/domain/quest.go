@@ -39,6 +39,31 @@ func (d Delivery) Remaining() int {
 	return r
 }
 
+// SetCollected sets the collected count, clamped to [0, Required].
+func (d *Delivery) SetCollected(n int) {
+	if n < 0 {
+		n = 0
+	}
+	if n > d.Required {
+		n = d.Required
+	}
+	d.Collected = n
+}
+
+// AddCollected moves the collected count by delta (may be negative),
+// clamped to [0, Required]. Applying deltas against the current value
+// keeps concurrent increments from overwriting each other.
+// A positive delta larger than the remaining count saturates at
+// Required instead of overflowing: adding it to Collected first
+// could wrap a 64-bit int to a negative value.
+func (d *Delivery) AddCollected(delta int) {
+	if delta > 0 && delta > d.Remaining() {
+		d.SetCollected(d.Required)
+		return
+	}
+	d.SetCollected(d.Collected + delta)
+}
+
 // Quest is a single fame quest (人助け).
 type Quest struct {
 	ID       string    `json:"id"`
