@@ -192,7 +192,10 @@ func TestImportRequiresTokenWhenSet(t *testing.T) {
 
 func TestImportOversizedBody(t *testing.T) {
 	s := New(domain.SeedQuests())
-	body := `{"version":1,"fameTotal":0,"quests":[],"pad":"` + strings.Repeat("x", maxImportBodyBytes) + `"}`
+	// サイズ以外は有効な本文にして、上限そのものを検査する
+	body := `{"version":1,"fameTotal":0,"quests":[{"id":"a","name":"` +
+		strings.Repeat("x", maxImportBodyBytes) +
+		`","points":10,"route":"カイ編","status":"completed"}]}`
 	rec := doRequest(t, s, http.MethodPost, "/api/import", body)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400, got %d", rec.Code)
@@ -283,6 +286,16 @@ func TestGenerationConflict(t *testing.T) {
 	}
 	if code := patch(""); code != http.StatusOK {
 		t.Errorf("no generation header: expected 200, got %d", code)
+	}
+
+	// 古い世代からのインポートも拒否されること
+	req := httptest.NewRequest(http.MethodPost, "/api/import",
+		strings.NewReader(`{"version":1,"fameTotal":0,"quests":[]}`))
+	req.Header.Set(headerStateGeneration, gen)
+	rec = httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Errorf("stale generation import: expected 409, got %d", rec.Code)
 	}
 }
 

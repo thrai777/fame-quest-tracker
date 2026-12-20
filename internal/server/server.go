@@ -313,6 +313,10 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if !s.generationMatches(r) {
+		writeError(w, http.StatusConflict, "データが更新されています。再読み込みしてください")
+		return
+	}
 	// Keep a backup of the state being replaced, so a wrong-file
 	// import can be undone by restoring the .bak file.
 	if s.dataFile != "" {

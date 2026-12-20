@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import './App.css'
 import {
   ConflictError,
+  currentGeneration,
   fetchFameTotal,
   fetchQuests,
   importState,
@@ -134,6 +135,7 @@ export default function App() {
   const [fameUnavailable, setFameUnavailable] = useState(false)
   const [dataMessage, setDataMessage] = useState<string | null>(null)
   const importInputRef = useRef<HTMLInputElement>(null)
+  const fameEditGenerationRef = useRef<string | null>(null)
 
   useEffect(() => {
     const controller = new AbortController()
@@ -151,6 +153,7 @@ export default function App() {
       .then((total) => {
         setFameTotal(total)
         setFameLoaded(true)
+        setFameUnavailable(false)
       })
       .catch(() => {
         // 取得できないまま編集を保存しないよう、入力を止めて知らせる
@@ -190,15 +193,17 @@ export default function App() {
     if (!fameLoaded || !fameDirty) return
     const timer = setTimeout(() => {
       setFameDirty(false)
-      updateFameTotal(fameTotal).catch((e: unknown) => {
-        if (e instanceof ConflictError) {
-          handleConflict()
-        } else {
-          setUpdateError(
-            e instanceof Error ? e.message : '名声合計の保存に失敗しました',
-          )
-        }
-      })
+      updateFameTotal(fameTotal, fameEditGenerationRef.current).catch(
+        (e: unknown) => {
+          if (e instanceof ConflictError) {
+            handleConflict()
+          } else {
+            setUpdateError(
+              e instanceof Error ? e.message : '名声合計の保存に失敗しました',
+            )
+          }
+        },
+      )
     }, 600)
     return () => clearTimeout(timer)
     // handleConflict は安定した参照ではないが、再実行条件は
@@ -260,9 +265,13 @@ export default function App() {
       setFameLoaded(true)
       setDataMessage('インポートしました')
     } catch (e: unknown) {
-      setUpdateError(
-        e instanceof Error ? e.message : 'インポートに失敗しました',
-      )
+      if (e instanceof ConflictError) {
+        handleConflict()
+      } else {
+        setUpdateError(
+          e instanceof Error ? e.message : 'インポートに失敗しました',
+        )
+      }
     }
   }
 
@@ -294,6 +303,7 @@ export default function App() {
               value={fameTotal}
               disabled={fameUnavailable}
               onChange={(e) => {
+                fameEditGenerationRef.current = currentGeneration()
                 setFameDirty(true)
                 setFameTotal(Number(e.target.value) || 0)
               }}

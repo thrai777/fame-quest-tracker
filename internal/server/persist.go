@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -144,10 +145,28 @@ func saveState(path string, st state) error {
 		_ = tmp.Close()
 		return err
 	}
+	// Flush to disk before the rename, so a power loss right after
+	// a successful response cannot resurrect the previous state.
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmpName, path)
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	// Best effort: make the rename itself durable. Some
+	// filesystems do not support directory sync; the data file is
+	// already correct, so only log failures.
+	if d, err := os.Open(dir); err == nil {
+		if err := d.Sync(); err != nil {
+			log.Printf("ディレクトリの同期に失敗しました (%s): %v", dir, err)
+		}
+		_ = d.Close()
+	}
+	return nil
 }
 
 // questIDPattern restricts quest ids to URL-path-safe characters:

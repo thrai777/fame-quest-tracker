@@ -103,10 +103,25 @@ export async function fetchFameTotal(): Promise<number> {
   return data.total
 }
 
-export async function updateFameTotal(total: number): Promise<void> {
+// 編集した時点の世代。保存時に現在値ではなくこれを送ることで、
+// インポート後に古い名声合計が新しい世代で受理される競合を防ぐ。
+export function currentGeneration(): string | null {
+  return stateGeneration
+}
+
+export async function updateFameTotal(
+  total: number,
+  generation: string | null,
+): Promise<void> {
+  const headers = authHeaders()
+  if (generation !== null) {
+    headers['X-State-Generation'] = generation
+  } else {
+    delete headers['X-State-Generation']
+  }
   const res = await fetch('/api/fame', {
     method: 'PUT',
-    headers: authHeaders(),
+    headers,
     body: JSON.stringify({ total }),
   })
   if (res.status === 409) {
@@ -131,6 +146,9 @@ export async function importState(jsonText: string): Promise<ImportedState> {
     headers: authHeaders(),
     body: jsonText,
   })
+  if (res.status === 409) {
+    throw new ConflictError()
+  }
   if (!res.ok) {
     throw new Error(`インポートに失敗しました (HTTP ${res.status})`)
   }
