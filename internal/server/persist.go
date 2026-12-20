@@ -1,25 +1,95 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 
 	"github.com/thrai777/fame-quest-tracker/internal/domain"
 )
 
+// stateVersion is the current export/data-file format version.
+const stateVersion = 1
+
 // state is the whole persisted document: the data file on disk and
-// the export/import payload share this exact shape.
+// the export/import payload share this exact shape. Generation is
+// bumped on every import so clients holding a pre-import view can
+// be detected and rejected instead of writing into replaced data.
 type state struct {
-	FameTotal int            `json:"fameTotal"`
-	Quests    []domain.Quest `json:"quests"`
+	Version    int            `json:"version"`
+	FameTotal  int            `json:"fameTotal"`
+	Generation int64          `json:"generation"`
+	Quests     []domain.Quest `json:"quests"`
 }
 
 func seedState() state {
-	return state{FameTotal: domain.SeedFameTotal, Quests: domain.SeedQuests()}
+	return state{
+		Version:   stateVersion,
+		FameTotal: domain.SeedFameTotal,
+		Quests:    domain.SeedQuests(),
+	}
+}
+
+// stateWire mirrors state with pointer fields so that a missing or
+// null field is distinguishable from a present zero value. Without
+// this, importing `{}` or an unrelated JSON document would decode
+// to an empty state and wipe all data.
+type stateWire struct {
+	Version    *int            `json:"version"`
+	FameTotal  *int            `json:"fameTotal"`
+	Generation *int64          `json:"generation"`
+	Quests     *[]domain.Quest `json:"quests"`
+}
+
+// decodeState parses and validates a state document. fameTotal and
+// quests must be present (an explicitly empty quest list is fine);
+// unknown fields are rejected. When requireVersion is set (import),
+// the format version must be present and current; the data file
+// written before versioning existed is still accepted on load.
+func decodeState(data []byte, requireVersion bool) (state, error) {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	var wire stateWire
+	if err := dec.Decode(&wire); err != nil {
+		return state{}, err
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return state{}, fmt.Errorf("JSONの後に余分なデータがあります")
+	}
+	if wire.FameTotal == nil {
+		return state{}, fmt.Errorf("fameTotal がありません")
+	}
+	if wire.Quests == nil {
+		return state{}, fmt.Errorf("quests がありません")
+	}
+	version := 0
+	if wire.Version != nil {
+		version = *wire.Version
+	}
+	if requireVersion && version != stateVersion {
+		return state{}, fmt.Errorf("対応していないフォーマットバージョンです: %d", version)
+	}
+	if version != 0 && version != stateVersion {
+		return state{}, fmt.Errorf("対応していないフォーマットバージョンです: %d", version)
+	}
+	st := state{
+		Version:   stateVersion,
+		FameTotal: *wire.FameTotal,
+		Quests:    *wire.Quests,
+	}
+	if wire.Generation != nil {
+		st.Generation = *wire.Generation
+	}
+	if err := st.validate(); err != nil {
+		return state{}, err
+	}
+	return st, nil
 }
 
 // loadState reads the state from path. A missing file is not an
@@ -38,12 +108,9 @@ func loadState(path string) (state, error) {
 	if err != nil {
 		return state{}, fmt.Errorf("データファイルの読み込みに失敗しました: %w", err)
 	}
-	var st state
-	if err := json.Unmarshal(data, &st); err != nil {
-		return state{}, fmt.Errorf("データファイルが壊れています (%s): %w", path, err)
-	}
-	if err := st.validate(); err != nil {
-		return state{}, fmt.Errorf("データファイルの内容が不正です (%s): %w", path, err)
+	st, err := decodeState(data, false)
+	if err != nil {
+		return state{}, fmt.Errorf("データファイルが不正です (%s): %w", path, err)
 	}
 	return st, nil
 }
@@ -83,6 +150,10 @@ func saveState(path string, st state) error {
 	return os.Rename(tmpName, path)
 }
 
+// questIDPattern restricts quest ids to URL-path-safe characters:
+// ids are used as a single path segment in /api/quests/{id}.
+var questIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+
 // validate checks the invariants the rest of the server relies on
 // and normalizes the state in place (nil quests become an empty
 // list, collected counts are clamped, negative fame becomes 0).
@@ -96,8 +167,8 @@ func (st *state) validate() error {
 	seen := make(map[string]bool, len(st.Quests))
 	for i := range st.Quests {
 		q := &st.Quests[i]
-		if q.ID == "" {
-			return fmt.Errorf("id が空のクエストがあります")
+		if !questIDPattern.MatchString(q.ID) {
+			return fmt.Errorf("クエスト id が不正です: %q", q.ID)
 		}
 		if seen[q.ID] {
 			return fmt.Errorf("クエスト id が重複しています: %s", q.ID)
@@ -106,10 +177,16 @@ func (st *state) validate() error {
 		if q.Name == "" {
 			return fmt.Errorf("name が空のクエストがあります: %s", q.ID)
 		}
+		if q.Points < 0 {
+			return fmt.Errorf("points が負数です: %s", q.ID)
+		}
 		if !q.Status.Valid() {
 			return fmt.Errorf("status が不正です: %s (%q)", q.ID, q.Status)
 		}
 		if q.Delivery != nil {
+			if q.Delivery.Item == "" {
+				return fmt.Errorf("納品の item が空です: %s", q.ID)
+			}
 			if q.Delivery.Required <= 0 {
 				return fmt.Errorf("納品の required が不正です: %s", q.ID)
 			}

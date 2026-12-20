@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import './App.css'
 import {
+  ConflictError,
   fetchFameTotal,
   fetchQuests,
   importState,
@@ -129,6 +130,8 @@ export default function App() {
   const [updateError, setUpdateError] = useState<string | null>(null)
   const [fameTotal, setFameTotal] = useState(4870)
   const [fameLoaded, setFameLoaded] = useState(false)
+  const [fameDirty, setFameDirty] = useState(false)
+  const [fameUnavailable, setFameUnavailable] = useState(false)
   const [dataMessage, setDataMessage] = useState<string | null>(null)
   const importInputRef = useRef<HTMLInputElement>(null)
 
@@ -150,24 +153,58 @@ export default function App() {
         setFameLoaded(true)
       })
       .catch(() => {
-        // 取得できない場合は初期値のまま表示し、保存もしない
+        // 取得できないまま編集を保存しないよう、入力を止めて知らせる
+        setFameUnavailable(true)
+        setUpdateError(
+          '名声合計を取得できませんでした。ページを再読み込みしてください',
+        )
       })
     return () => controller.abort()
   }, [])
 
-  // 名声合計の変更を少し待ってから保存する（入力途中の連打対策）。
-  // サーバーから読み込む前は保存しない（初期値で上書きしないため）。
+  // サーバーの最新状態を取り直す（世代競合時の復旧用）。
+  const refreshFromServer = async () => {
+    const [data, total] = await Promise.all([fetchQuests(), fetchFameTotal()])
+    setQuests(data)
+    setFameDirty(false)
+    setFameTotal(total)
+    setFameLoaded(true)
+    setFameUnavailable(false)
+  }
+
+  const handleConflict = () => {
+    refreshFromServer()
+      .then(() =>
+        setDataMessage('データが更新されていたため再読み込みしました'),
+      )
+      .catch(() =>
+        setUpdateError('再読み込みに失敗しました。ページを更新してください'),
+      )
+  }
+
+  // 名声合計は本人が編集したときだけ、少し待ってから保存する
+  // （入力途中の連打対策）。読み込んだだけの値やインポート直後の
+  // 値は保存しないので、別タブの新しい値を上書きしたり、公開
+  // ビルドで毎回401になったりしない。
   useEffect(() => {
-    if (!fameLoaded) return
+    if (!fameLoaded || !fameDirty) return
     const timer = setTimeout(() => {
+      setFameDirty(false)
       updateFameTotal(fameTotal).catch((e: unknown) => {
-        setUpdateError(
-          e instanceof Error ? e.message : '名声合計の保存に失敗しました',
-        )
+        if (e instanceof ConflictError) {
+          handleConflict()
+        } else {
+          setUpdateError(
+            e instanceof Error ? e.message : '名声合計の保存に失敗しました',
+          )
+        }
       })
     }, 600)
     return () => clearTimeout(timer)
-  }, [fameTotal, fameLoaded])
+    // handleConflict は安定した参照ではないが、再実行条件は
+    // fameTotal / fameDirty の変化で十分
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fameTotal, fameLoaded, fameDirty])
 
   const applyUpdate = (quest: Quest, request: Promise<Quest>) => {
     setUpdatingIds((prev) => new Set(prev).add(quest.id))
@@ -179,9 +216,13 @@ export default function App() {
         )
       })
       .catch((e: unknown) => {
-        setUpdateError(
-          e instanceof Error ? e.message : 'クエストの更新に失敗しました',
-        )
+        if (e instanceof ConflictError) {
+          handleConflict()
+        } else {
+          setUpdateError(
+            e instanceof Error ? e.message : 'クエストの更新に失敗しました',
+          )
+        }
       })
       .finally(() =>
         setUpdatingIds((prev) => {
@@ -251,7 +292,11 @@ export default function App() {
               min={0}
               step={10}
               value={fameTotal}
-              onChange={(e) => setFameTotal(Number(e.target.value) || 0)}
+              disabled={fameUnavailable}
+              onChange={(e) => {
+                setFameDirty(true)
+                setFameTotal(Number(e.target.value) || 0)
+              }}
             />
             pt
           </label>

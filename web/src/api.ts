@@ -1,10 +1,31 @@
 import type { Quest, QuestStatus } from './types'
 
+// サーバーの状態世代（インポートのたびに進む）。読み込み系の
+// 応答ヘッダーで受け取り、変更系リクエストに添える。世代が
+// ずれていたらサーバーは 409 を返すので、置き換え前の画面から
+// 新しいデータを上書きすることはない。
+let stateGeneration: string | null = null
+
+function noteGeneration(res: Response): void {
+  const gen = res.headers.get('X-State-Generation')
+  if (gen !== null) {
+    stateGeneration = gen
+  }
+}
+
+export class ConflictError extends Error {
+  constructor() {
+    super('データが更新されています')
+    this.name = 'ConflictError'
+  }
+}
+
 export async function fetchQuests(signal?: AbortSignal): Promise<Quest[]> {
   const res = await fetch('/api/quests', { signal })
   if (!res.ok) {
     throw new Error(`クエストの取得に失敗しました (HTTP ${res.status})`)
   }
+  noteGeneration(res)
   return (await res.json()) as Quest[]
 }
 
@@ -27,18 +48,25 @@ function authHeaders(): Record<string, string> {
   if (token) {
     headers['X-API-Token'] = token
   }
+  if (stateGeneration !== null) {
+    headers['X-State-Generation'] = stateGeneration
+  }
   return headers
 }
 
 async function patchQuest(id: string, patch: QuestPatch): Promise<Quest> {
-  const res = await fetch(`/api/quests/${id}`, {
+  const res = await fetch(`/api/quests/${encodeURIComponent(id)}`, {
     method: 'PATCH',
     headers: authHeaders(),
     body: JSON.stringify(patch),
   })
+  if (res.status === 409) {
+    throw new ConflictError()
+  }
   if (!res.ok) {
     throw new Error(`クエストの更新に失敗しました (HTTP ${res.status})`)
   }
+  noteGeneration(res)
   return (await res.json()) as Quest
 }
 
@@ -70,6 +98,7 @@ export async function fetchFameTotal(): Promise<number> {
   if (!res.ok) {
     throw new Error(`名声合計の取得に失敗しました (HTTP ${res.status})`)
   }
+  noteGeneration(res)
   const data = (await res.json()) as { total: number }
   return data.total
 }
@@ -80,13 +109,23 @@ export async function updateFameTotal(total: number): Promise<void> {
     headers: authHeaders(),
     body: JSON.stringify({ total }),
   })
+  if (res.status === 409) {
+    throw new ConflictError()
+  }
   if (!res.ok) {
     throw new Error(`名声合計の保存に失敗しました (HTTP ${res.status})`)
   }
+  noteGeneration(res)
 }
 
-// エクスポートした JSON テキストで全データを置き換える。
-export async function importState(jsonText: string): Promise<void> {
+export interface ImportedState {
+  fameTotal: number
+  quests: Quest[]
+}
+
+// エクスポートした JSON テキストで全データを置き換え、確定した
+// 状態をそのまま返す（再取得に頼らず画面へ反映するため）。
+export async function importState(jsonText: string): Promise<ImportedState> {
   const res = await fetch('/api/import', {
     method: 'POST',
     headers: authHeaders(),
@@ -95,4 +134,6 @@ export async function importState(jsonText: string): Promise<void> {
   if (!res.ok) {
     throw new Error(`インポートに失敗しました (HTTP ${res.status})`)
   }
+  noteGeneration(res)
+  return (await res.json()) as ImportedState
 }
