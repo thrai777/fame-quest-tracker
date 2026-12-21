@@ -98,6 +98,25 @@ func TestFameEndpoints(t *testing.T) {
 		t.Errorf("expected seed fame %d, got %d", domain.SeedFameTotal, fame.Total)
 	}
 
+	// total の欠落・null・未知フィールドは 400 で、値は変わらない
+	for _, body := range []string{`{}`, `{"total":null}`, `{"total":100,"bogus":1}`} {
+		if rec := doRequest(t, s, http.MethodPut, "/api/fame", body); rec.Code != http.StatusBadRequest {
+			t.Errorf("PUT fame %s: expected 400, got %d", body, rec.Code)
+		}
+	}
+	rec = doRequest(t, s, http.MethodGet, "/api/fame", "")
+	if err := json.NewDecoder(rec.Body).Decode(&fame); err != nil {
+		t.Fatalf("decode fame: %v", err)
+	}
+	if fame.Total != domain.SeedFameTotal {
+		t.Errorf("expected fame unchanged %d after rejected PUTs, got %d", domain.SeedFameTotal, fame.Total)
+	}
+
+	// 明示的な 0 は受理される
+	if rec := doRequest(t, s, http.MethodPut, "/api/fame", `{"total":0}`); rec.Code != http.StatusOK {
+		t.Fatalf("PUT fame total 0: expected 200, got %d", rec.Code)
+	}
+
 	// 負数は 0 にクランプ
 	rec = doRequest(t, s, http.MethodPut, "/api/fame", `{"total":-100}`)
 	if rec.Code != http.StatusOK {

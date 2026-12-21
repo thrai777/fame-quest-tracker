@@ -2,6 +2,7 @@
 package server
 
 import (
+	"bytes"
 	"crypto/subtle"
 	"encoding/json"
 	"io"
@@ -246,13 +247,20 @@ func (s *Server) handlePutFame(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var req fameResponse
-	if err := json.Unmarshal(body, &req); err != nil {
+	// Pointer field so a missing or null total is rejected instead
+	// of silently saving 0.
+	var req struct {
+		Total *int `json:"total"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil || req.Total == nil {
 		writeError(w, http.StatusBadRequest, "リクエストボディが不正です")
 		return
 	}
-	if req.Total < 0 {
-		req.Total = 0
+	total := *req.Total
+	if total < 0 {
+		total = 0
 	}
 
 	s.mu.Lock()
@@ -262,7 +270,7 @@ func (s *Server) handlePutFame(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	before := s.fameTotal
-	s.fameTotal = req.Total
+	s.fameTotal = total
 	if err := s.saveLocked(); err != nil {
 		s.fameTotal = before
 		log.Printf("データの保存に失敗しました: %v", err)
