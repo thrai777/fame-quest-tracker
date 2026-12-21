@@ -1,10 +1,31 @@
 import type { Quest, QuestStatus } from './types'
 
+// サーバーの状態世代（インポートのたびに進む）。読み込み系の
+// 応答ヘッダーで受け取り、変更系リクエストに添える。世代が
+// ずれていたらサーバーは 409 を返すので、置き換え前の画面から
+// 新しいデータを上書きすることはない。
+let stateGeneration: string | null = null
+
+function noteGeneration(res: Response): void {
+  const gen = res.headers.get('X-State-Generation')
+  if (gen !== null) {
+    stateGeneration = gen
+  }
+}
+
+export class ConflictError extends Error {
+  constructor() {
+    super('データが更新されています')
+    this.name = 'ConflictError'
+  }
+}
+
 export async function fetchQuests(signal?: AbortSignal): Promise<Quest[]> {
   const res = await fetch('/api/quests', { signal })
   if (!res.ok) {
     throw new Error(`クエストの取得に失敗しました (HTTP ${res.status})`)
   }
+  noteGeneration(res)
   return (await res.json()) as Quest[]
 }
 
@@ -14,27 +35,38 @@ export interface QuestPatch {
   collectedDelta?: number
 }
 
-async function patchQuest(id: string, patch: QuestPatch): Promise<Quest> {
+// サーバー側で FQT_API_TOKEN が設定されている場合に合わせる
+// （ローカル開発専用: .env.local の VITE_API_TOKEN、未設定なら
+// ヘッダーは付けない。VITE_API_TOKEN はビルド後の JS に埋め込ま
+// れるため、公開ビルドには設定しないこと。公開ビルドは変更系
+// リクエストが 401 になり閲覧のみになる）。
+function authHeaders(): Record<string, string> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
   }
-  // サーバー側で FQT_API_TOKEN が設定されている場合に合わせる
-  // （ローカル開発専用: .env.local の VITE_API_TOKEN、未設定なら
-  // ヘッダーは付けない。VITE_API_TOKEN はビルド後の JS に埋め込ま
-  // れるため、公開ビルドには設定しないこと。公開ビルドは PATCH が
-  // 401 になり閲覧のみになる）。
   const token = import.meta.env.VITE_API_TOKEN as string | undefined
   if (token) {
     headers['X-API-Token'] = token
   }
-  const res = await fetch(`/api/quests/${id}`, {
+  if (stateGeneration !== null) {
+    headers['X-State-Generation'] = stateGeneration
+  }
+  return headers
+}
+
+async function patchQuest(id: string, patch: QuestPatch): Promise<Quest> {
+  const res = await fetch(`/api/quests/${encodeURIComponent(id)}`, {
     method: 'PATCH',
-    headers,
+    headers: authHeaders(),
     body: JSON.stringify(patch),
   })
+  if (res.status === 409) {
+    throw new ConflictError()
+  }
   if (!res.ok) {
     throw new Error(`クエストの更新に失敗しました (HTTP ${res.status})`)
   }
+  noteGeneration(res)
   return (await res.json()) as Quest
 }
 
@@ -59,4 +91,67 @@ export function updateQuestCollectedDelta(
   delta: number,
 ): Promise<Quest> {
   return patchQuest(id, { collectedDelta: delta })
+}
+
+export async function fetchFameTotal(): Promise<number> {
+  const res = await fetch('/api/fame')
+  if (!res.ok) {
+    throw new Error(`名声合計の取得に失敗しました (HTTP ${res.status})`)
+  }
+  noteGeneration(res)
+  const data = (await res.json()) as { total: number }
+  return data.total
+}
+
+// 編集した時点の世代。保存時に現在値ではなくこれを送ることで、
+// インポート後に古い名声合計が新しい世代で受理される競合を防ぐ。
+export function currentGeneration(): string | null {
+  return stateGeneration
+}
+
+export async function updateFameTotal(
+  total: number,
+  generation: string | null,
+): Promise<void> {
+  const headers = authHeaders()
+  if (generation !== null) {
+    headers['X-State-Generation'] = generation
+  } else {
+    delete headers['X-State-Generation']
+  }
+  const res = await fetch('/api/fame', {
+    method: 'PUT',
+    headers,
+    body: JSON.stringify({ total }),
+  })
+  if (res.status === 409) {
+    throw new ConflictError()
+  }
+  if (!res.ok) {
+    throw new Error(`名声合計の保存に失敗しました (HTTP ${res.status})`)
+  }
+  noteGeneration(res)
+}
+
+export interface ImportedState {
+  fameTotal: number
+  quests: Quest[]
+}
+
+// エクスポートした JSON テキストで全データを置き換え、確定した
+// 状態をそのまま返す（再取得に頼らず画面へ反映するため）。
+export async function importState(jsonText: string): Promise<ImportedState> {
+  const res = await fetch('/api/import', {
+    method: 'POST',
+    headers: authHeaders(),
+    body: jsonText,
+  })
+  if (res.status === 409) {
+    throw new ConflictError()
+  }
+  if (!res.ok) {
+    throw new Error(`インポートに失敗しました (HTTP ${res.status})`)
+  }
+  noteGeneration(res)
+  return (await res.json()) as ImportedState
 }

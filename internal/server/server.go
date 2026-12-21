@@ -2,34 +2,65 @@
 package server
 
 import (
+	"bytes"
 	"crypto/subtle"
 	"encoding/json"
 	"io"
+	"log"
 	"net/http"
+	"strconv"
 	"sync"
 
 	"github.com/thrai777/fame-quest-tracker/internal/domain"
 )
 
-// maxPatchBodyBytes caps PATCH request bodies; a status/count update
-// is a tiny JSON document, so anything larger is a client error.
-const maxPatchBodyBytes = 4096
+// Body size caps. A status/count update is a tiny JSON document;
+// an import carries the whole state, so it gets a larger budget.
+const (
+	maxPatchBodyBytes  = 4096
+	maxImportBodyBytes = 1 << 20
+)
 
-// Server serves the API. It currently keeps quests in memory;
-// persistence will be added behind this boundary later.
+// headerStateGeneration carries the state generation (bumped on
+// every import). Mutating requests may send it back; a mismatch
+// means the client is looking at replaced data and gets a 409
+// instead of writing into the new state.
+const headerStateGeneration = "X-State-Generation"
+
+// Server serves the API. State is kept in memory and, when a data
+// file is configured, persisted to it as JSON on every change.
 type Server struct {
-	mu       sync.RWMutex
-	quests   []domain.Quest
-	apiToken string
+	mu         sync.RWMutex
+	quests     []domain.Quest
+	fameTotal  int
+	generation int64
+	dataFile   string // empty means in-memory only
+	apiToken   string
 }
 
-// New creates a Server serving the given quests.
+// New creates an in-memory Server serving the given quests.
 func New(quests []domain.Quest) *Server {
-	return &Server{quests: quests}
+	return &Server{quests: quests, fameTotal: domain.SeedFameTotal}
+}
+
+// NewWithDataFile creates a Server whose state is loaded from the
+// JSON file at path (seeded and created when missing) and saved
+// back on every change.
+func NewWithDataFile(path string) (*Server, error) {
+	st, err := loadState(path)
+	if err != nil {
+		return nil, err
+	}
+	return &Server{
+		quests:     st.Quests,
+		fameTotal:  st.FameTotal,
+		generation: st.Generation,
+		dataFile:   path,
+	}, nil
 }
 
 // SetAPIToken enables token authentication for mutating requests.
-// When a token is set, PATCH requests must carry it in the
+// When a token is set, mutating requests must carry it in the
 // X-API-Token header. An empty token disables authentication,
 // which is the default for local development.
 func (s *Server) SetAPIToken(token string) {
@@ -42,7 +73,42 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /health", s.handleHealth)
 	mux.HandleFunc("GET /api/quests", s.handleListQuests)
 	mux.HandleFunc("PATCH /api/quests/{id}", s.handleUpdateQuest)
+	mux.HandleFunc("GET /api/fame", s.handleGetFame)
+	mux.HandleFunc("PUT /api/fame", s.handlePutFame)
+	mux.HandleFunc("GET /api/export", s.handleExport)
+	mux.HandleFunc("POST /api/import", s.handleImport)
 	return mux
+}
+
+// saveLocked persists the current state. Callers must hold s.mu.
+// It is a no-op for in-memory servers.
+func (s *Server) saveLocked() error {
+	if s.dataFile == "" {
+		return nil
+	}
+	return saveState(s.dataFile, state{
+		Version:    stateVersion,
+		FameTotal:  s.fameTotal,
+		Generation: s.generation,
+		Quests:     s.quests,
+	})
+}
+
+// setGenerationHeader reports the current generation. Callers must
+// hold s.mu (read or write).
+func (s *Server) setGenerationHeader(w http.ResponseWriter) {
+	w.Header().Set(headerStateGeneration, strconv.FormatInt(s.generation, 10))
+}
+
+// generationMatches reports whether the request's generation header
+// (when sent) matches the current generation. Callers must hold s.mu.
+func (s *Server) generationMatches(r *http.Request) bool {
+	got := r.Header.Get(headerStateGeneration)
+	if got == "" {
+		return true
+	}
+	n, err := strconv.ParseInt(got, 10, 64)
+	return err == nil && n == s.generation
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
@@ -51,16 +117,8 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleListQuests(w http.ResponseWriter, r *http.Request) {
 	s.mu.RLock()
-	quests := make([]domain.Quest, len(s.quests))
-	for i, q := range s.quests {
-		if q.Delivery != nil {
-			// Deep-copy the delivery so encoding the response can
-			// never race with a concurrent PATCH mutating it.
-			d := *q.Delivery
-			q.Delivery = &d
-		}
-		quests[i] = q
-	}
+	quests := cloneQuests(s.quests)
+	s.setGenerationHeader(w)
 	s.mu.RUnlock()
 	writeJSON(w, http.StatusOK, quests)
 }
@@ -85,24 +143,32 @@ func (s *Server) authorized(r *http.Request) bool {
 	return subtle.ConstantTimeCompare([]byte(got), []byte(s.apiToken)) == 1
 }
 
+// readBodyLimited reads the whole body, rejecting anything over
+// limit bytes. Reading first (one byte past the limit, so an
+// over-limit body is detected) instead of decoding straight from
+// the stream matters: Decode stops after the first JSON value, so
+// trailing bytes past the limit would otherwise slip through.
+func readBodyLimited(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, bool) {
+	body, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "リクエストボディが不正です")
+		return nil, false
+	}
+	if int64(len(body)) > limit {
+		writeError(w, http.StatusBadRequest, "リクエストボディが大きすぎます")
+		return nil, false
+	}
+	return body, true
+}
+
 func (s *Server) handleUpdateQuest(w http.ResponseWriter, r *http.Request) {
 	if !s.authorized(r) {
 		writeError(w, http.StatusUnauthorized, "認証が必要です")
 		return
 	}
 
-	// Read the whole body first (one byte past the limit, so an
-	// over-limit body is detected) instead of decoding straight
-	// from the stream: Decode stops after the first JSON value,
-	// so trailing bytes past the limit would otherwise slip
-	// through and still apply the update.
-	body, err := io.ReadAll(io.LimitReader(r.Body, maxPatchBodyBytes+1))
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "リクエストボディが不正です")
-		return
-	}
-	if len(body) > maxPatchBodyBytes {
-		writeError(w, http.StatusBadRequest, "リクエストボディが大きすぎます")
+	body, ok := readBodyLimited(w, r, maxPatchBodyBytes)
+	if !ok {
 		return
 	}
 	var req updateQuestRequest
@@ -126,28 +192,170 @@ func (s *Server) handleUpdateQuest(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if !s.generationMatches(r) {
+		writeError(w, http.StatusConflict, "データが更新されています。再読み込みしてください")
+		return
+	}
 	for i := range s.quests {
 		if s.quests[i].ID != id {
 			continue
 		}
-		if req.Collected != nil || req.CollectedDelta != nil {
-			if s.quests[i].Delivery == nil {
-				writeError(w, http.StatusBadRequest, "納品クエストではありません")
-				return
-			}
-			if req.Collected != nil {
-				s.quests[i].Delivery.SetCollected(*req.Collected)
-			} else {
-				s.quests[i].Delivery.AddCollected(*req.CollectedDelta)
-			}
+		if (req.Collected != nil || req.CollectedDelta != nil) && s.quests[i].Delivery == nil {
+			writeError(w, http.StatusBadRequest, "納品クエストではありません")
+			return
+		}
+		before := cloneQuests(s.quests[i : i+1])[0]
+		if req.Collected != nil {
+			s.quests[i].Delivery.SetCollected(*req.Collected)
+		} else if req.CollectedDelta != nil {
+			s.quests[i].Delivery.AddCollected(*req.CollectedDelta)
 		}
 		if req.Status != nil {
 			s.quests[i].Status = *req.Status
 		}
+		if err := s.saveLocked(); err != nil {
+			s.quests[i] = before
+			log.Printf("データの保存に失敗しました: %v", err)
+			writeError(w, http.StatusInternalServerError, "データの保存に失敗しました")
+			return
+		}
+		s.setGenerationHeader(w)
 		writeJSON(w, http.StatusOK, s.quests[i])
 		return
 	}
 	writeError(w, http.StatusNotFound, "クエストが見つかりません")
+}
+
+type fameResponse struct {
+	Total int `json:"total"`
+}
+
+func (s *Server) handleGetFame(w http.ResponseWriter, r *http.Request) {
+	s.mu.RLock()
+	total := s.fameTotal
+	s.setGenerationHeader(w)
+	s.mu.RUnlock()
+	writeJSON(w, http.StatusOK, fameResponse{Total: total})
+}
+
+func (s *Server) handlePutFame(w http.ResponseWriter, r *http.Request) {
+	if !s.authorized(r) {
+		writeError(w, http.StatusUnauthorized, "認証が必要です")
+		return
+	}
+	body, ok := readBodyLimited(w, r, maxPatchBodyBytes)
+	if !ok {
+		return
+	}
+	// Pointer field so a missing or null total is rejected instead
+	// of silently saving 0.
+	var req struct {
+		Total *int `json:"total"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil || req.Total == nil {
+		writeError(w, http.StatusBadRequest, "リクエストボディが不正です")
+		return
+	}
+	total := *req.Total
+	if total < 0 {
+		total = 0
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.generationMatches(r) {
+		writeError(w, http.StatusConflict, "データが更新されています。再読み込みしてください")
+		return
+	}
+	before := s.fameTotal
+	s.fameTotal = total
+	if err := s.saveLocked(); err != nil {
+		s.fameTotal = before
+		log.Printf("データの保存に失敗しました: %v", err)
+		writeError(w, http.StatusInternalServerError, "データの保存に失敗しました")
+		return
+	}
+	s.setGenerationHeader(w)
+	writeJSON(w, http.StatusOK, fameResponse{Total: s.fameTotal})
+}
+
+func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
+	s.mu.RLock()
+	st := state{
+		Version:    stateVersion,
+		FameTotal:  s.fameTotal,
+		Generation: s.generation,
+		Quests:     cloneQuests(s.quests),
+	}
+	s.setGenerationHeader(w)
+	s.mu.RUnlock()
+
+	// Compact JSON, so an exported file always fits the import
+	// size limit that the same state was accepted under.
+	data, err := json.Marshal(st)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "エクスポートに失敗しました")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="fame-quest-tracker.json"`)
+	_, _ = w.Write(append(data, '\n'))
+}
+
+func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
+	if !s.authorized(r) {
+		writeError(w, http.StatusUnauthorized, "認証が必要です")
+		return
+	}
+	body, ok := readBodyLimited(w, r, maxImportBodyBytes)
+	if !ok {
+		return
+	}
+	st, err := decodeState(body, true)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "インポートデータが不正です: "+err.Error())
+		return
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.generationMatches(r) {
+		writeError(w, http.StatusConflict, "データが更新されています。再読み込みしてください")
+		return
+	}
+	// Keep a backup of the state being replaced, so a wrong-file
+	// import can be undone by restoring the .bak file.
+	if s.dataFile != "" {
+		current := state{
+			Version:    stateVersion,
+			FameTotal:  s.fameTotal,
+			Generation: s.generation,
+			Quests:     s.quests,
+		}
+		if err := saveState(s.dataFile+".bak", current); err != nil {
+			log.Printf("バックアップの保存に失敗しました: %v", err)
+			writeError(w, http.StatusInternalServerError, "バックアップの保存に失敗しました")
+			return
+		}
+	}
+	beforeQuests, beforeFame, beforeGen := s.quests, s.fameTotal, s.generation
+	s.quests, s.fameTotal = st.Quests, st.FameTotal
+	s.generation++
+	if err := s.saveLocked(); err != nil {
+		s.quests, s.fameTotal, s.generation = beforeQuests, beforeFame, beforeGen
+		log.Printf("データの保存に失敗しました: %v", err)
+		writeError(w, http.StatusInternalServerError, "データの保存に失敗しました")
+		return
+	}
+	s.setGenerationHeader(w)
+	writeJSON(w, http.StatusOK, state{
+		Version:    stateVersion,
+		FameTotal:  s.fameTotal,
+		Generation: s.generation,
+		Quests:     cloneQuests(s.quests),
+	})
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

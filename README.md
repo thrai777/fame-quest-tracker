@@ -52,6 +52,12 @@ npm run dev   # http://localhost:5173
 | GET | `/health` | ヘルスチェック |
 | GET | `/api/quests` | クエスト一覧 |
 | PATCH | `/api/quests/{id}` | クエストの状態・納品個数の変更（ボディ: `{"status": "completed"}`、`{"collected": 17}`、または差分 `{"collectedDelta": 1}`） |
+| GET | `/api/fame` | 名声合計ptの取得 |
+| PUT | `/api/fame` | 名声合計ptの設定（ボディ: `{"total": 4870}`） |
+| GET | `/api/export` | 全データ（名声合計＋クエスト）のJSONダウンロード |
+| POST | `/api/import` | エクスポートしたJSONで全データを置き換え（上限1MB） |
+
+データは JSON ファイルに保存される（デフォルト `data/quests.json`、環境変数 `FQT_DATA_FILE` で変更可）。ファイルが無ければ初期データで作成され、変更のたびに原子的に書き換えられる。壊れたファイルは上書きせず起動エラーになる。インポートはフォーマットバージョンと必須項目（`fameTotal` / `quests`）を検証し、欠けたファイルでは置き換えない。置き換え前の状態は `data/quests.json.bak` に退避される。インポートのたびに状態の世代（`X-State-Generation` ヘッダー）が進み、古い世代からの変更は 409 で拒否される。
 
 PATCH はボディ上限 4KB（末尾の空白も含めて判定）。サーバーに環境変数 `FQT_API_TOKEN` を設定すると、PATCH に `X-API-Token` ヘッダー（同値）が必須になる（未設定なら認証なし）。
 
@@ -61,7 +67,7 @@ PATCH はボディ上限 4KB（末尾の空白も含めて判定）。サーバ�
 
 ```bash
 go vet ./...
-go test ./...
+go test -race ./...
 ```
 
 ## ロードマップ
@@ -70,7 +76,7 @@ go test ./...
 - [x] クエストの状態変更API（追加APIは今後）
 - [x] Reactフロント（一覧画面・状態切り替え）
 - [x] 納品カウンタと名声レベル計算
-- [ ] JSONファイルへの永続化とエクスポート／インポート
+- [x] JSONファイルへの永続化とエクスポート／インポート
 - [ ] Cloudflare Pages公開（v0.1）
 - [ ] 独自ドメイン＋Tunnel＋Access（v0.2）
 

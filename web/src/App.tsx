@@ -1,7 +1,12 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import './App.css'
 import {
+  ConflictError,
+  currentGeneration,
+  fetchFameTotal,
   fetchQuests,
+  importState,
+  updateFameTotal,
   updateQuestCollectedDelta,
   updateQuestStatus,
 } from './api'
@@ -124,6 +129,13 @@ export default function App() {
   const [error, setError] = useState<string | null>(null)
   const [updatingIds, setUpdatingIds] = useState<Set<string>>(() => new Set())
   const [updateError, setUpdateError] = useState<string | null>(null)
+  const [fameTotal, setFameTotal] = useState(4870)
+  const [fameLoaded, setFameLoaded] = useState(false)
+  const [fameDirty, setFameDirty] = useState(false)
+  const [fameUnavailable, setFameUnavailable] = useState(false)
+  const [dataMessage, setDataMessage] = useState<string | null>(null)
+  const importInputRef = useRef<HTMLInputElement>(null)
+  const fameEditGenerationRef = useRef<string | null>(null)
 
   useEffect(() => {
     const controller = new AbortController()
@@ -137,8 +149,67 @@ export default function App() {
         setError(e instanceof Error ? e.message : '不明なエラーが発生しました')
         setLoading(false)
       })
+    fetchFameTotal()
+      .then((total) => {
+        setFameTotal(total)
+        setFameLoaded(true)
+        setFameUnavailable(false)
+      })
+      .catch(() => {
+        // 取得できないまま編集を保存しないよう、入力を止めて知らせる
+        setFameUnavailable(true)
+        setUpdateError(
+          '名声合計を取得できませんでした。ページを再読み込みしてください',
+        )
+      })
     return () => controller.abort()
   }, [])
+
+  // サーバーの最新状態を取り直す（世代競合時の復旧用）。
+  const refreshFromServer = async () => {
+    const [data, total] = await Promise.all([fetchQuests(), fetchFameTotal()])
+    setQuests(data)
+    setFameDirty(false)
+    setFameTotal(total)
+    setFameLoaded(true)
+    setFameUnavailable(false)
+  }
+
+  const handleConflict = () => {
+    refreshFromServer()
+      .then(() =>
+        setDataMessage('データが更新されていたため再読み込みしました'),
+      )
+      .catch(() =>
+        setUpdateError('再読み込みに失敗しました。ページを更新してください'),
+      )
+  }
+
+  // 名声合計は本人が編集したときだけ、少し待ってから保存する
+  // （入力途中の連打対策）。読み込んだだけの値やインポート直後の
+  // 値は保存しないので、別タブの新しい値を上書きしたり、公開
+  // ビルドで毎回401になったりしない。
+  useEffect(() => {
+    if (!fameLoaded || !fameDirty) return
+    const timer = setTimeout(() => {
+      setFameDirty(false)
+      updateFameTotal(fameTotal, fameEditGenerationRef.current).catch(
+        (e: unknown) => {
+          if (e instanceof ConflictError) {
+            handleConflict()
+          } else {
+            setUpdateError(
+              e instanceof Error ? e.message : '名声合計の保存に失敗しました',
+            )
+          }
+        },
+      )
+    }, 600)
+    return () => clearTimeout(timer)
+    // handleConflict は安定した参照ではないが、再実行条件は
+    // fameTotal / fameDirty の変化で十分
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fameTotal, fameLoaded, fameDirty])
 
   const applyUpdate = (quest: Quest, request: Promise<Quest>) => {
     setUpdatingIds((prev) => new Set(prev).add(quest.id))
@@ -150,9 +221,13 @@ export default function App() {
         )
       })
       .catch((e: unknown) => {
-        setUpdateError(
-          e instanceof Error ? e.message : 'クエストの更新に失敗しました',
-        )
+        if (e instanceof ConflictError) {
+          handleConflict()
+        } else {
+          setUpdateError(
+            e instanceof Error ? e.message : 'クエストの更新に失敗しました',
+          )
+        }
       })
       .finally(() =>
         setUpdatingIds((prev) => {
@@ -172,10 +247,37 @@ export default function App() {
     applyUpdate(quest, updateQuestCollectedDelta(quest.id, delta))
   }
 
+  const handleImportFile = async (file: File) => {
+    if (
+      !window.confirm(
+        '現在のデータをインポート内容で置き換えます。よろしいですか？',
+      )
+    ) {
+      return
+    }
+    setDataMessage(null)
+    setUpdateError(null)
+    try {
+      await importState(await file.text())
+      const [data, total] = await Promise.all([fetchQuests(), fetchFameTotal()])
+      setQuests(data)
+      setFameTotal(total)
+      setFameLoaded(true)
+      setDataMessage('インポートしました')
+    } catch (e: unknown) {
+      if (e instanceof ConflictError) {
+        handleConflict()
+      } else {
+        setUpdateError(
+          e instanceof Error ? e.message : 'インポートに失敗しました',
+        )
+      }
+    }
+  }
+
   const inProgress = quests.filter((q) => q.status === 'in_progress')
   const totalPoints = inProgress.reduce((sum, q) => sum + q.points, 0)
 
-  const [fameTotal, setFameTotal] = useState(4870)
   const fame = fameProgress(fameTotal)
   const toLevel8 = pointsToLevel(fameTotal, 8)
 
@@ -199,7 +301,12 @@ export default function App() {
               min={0}
               step={10}
               value={fameTotal}
-              onChange={(e) => setFameTotal(Number(e.target.value) || 0)}
+              disabled={fameUnavailable}
+              onChange={(e) => {
+                fameEditGenerationRef.current = currentGeneration()
+                setFameDirty(true)
+                setFameTotal(Number(e.target.value) || 0)
+              }}
             />
             pt
           </label>
@@ -212,6 +319,30 @@ export default function App() {
             <span>上限到達</span>
           )}
           {toLevel8 > 0 && <span>Lv8まであと {toLevel8} pt</span>}
+        </div>
+        <div className="data-controls">
+          <a className="data-button" href="/api/export" download>
+            エクスポート
+          </a>
+          <button
+            type="button"
+            className="data-button"
+            onClick={() => importInputRef.current?.click()}
+          >
+            インポート
+          </button>
+          <input
+            ref={importInputRef}
+            type="file"
+            accept="application/json,.json"
+            hidden
+            onChange={(e) => {
+              const file = e.target.files?.[0]
+              e.target.value = ''
+              if (file) void handleImportFile(file)
+            }}
+          />
+          {dataMessage && <span className="data-message">{dataMessage}</span>}
         </div>
       </header>
       <main>
