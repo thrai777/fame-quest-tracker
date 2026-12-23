@@ -116,7 +116,12 @@ func decodeState(data []byte, requireVersion bool) (state, error) {
 	if wire.Generation != nil {
 		st.Generation = *wire.Generation
 	}
-	if err := st.validate(); err != nil {
+	// Date fields are strict only for import. A data file written
+	// before deadline validation existed may hold free-form
+	// deadlines ("未定" and the like); loading must keep them
+	// (alerts simply skip unparseable deadlines) instead of
+	// refusing to start.
+	if err := st.validate(requireVersion); err != nil {
 		return state{}, err
 	}
 	return st, nil
@@ -205,16 +210,19 @@ var questIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 // validate checks the invariants the rest of the server relies on
 // and normalizes the state in place (nil quests become an empty
 // list, collected counts are clamped, negative fame becomes 0).
-func (st *state) validate() error {
+// When strictDates is false (loading an existing data file),
+// unparseable currentDate/deadline values are kept as-is instead
+// of rejecting the whole state.
+func (st *state) validate(strictDates bool) error {
 	if st.FameTotal < 0 {
 		st.FameTotal = 0
 	}
 	if st.CurrentDate != "" {
-		d, ok := domain.ParseGameDate(st.CurrentDate)
-		if !ok {
+		if d, ok := domain.ParseGameDate(st.CurrentDate); ok {
+			st.CurrentDate = d.String()
+		} else if strictDates {
 			return fmt.Errorf("currentDate が不正です: %q", st.CurrentDate)
 		}
-		st.CurrentDate = d.String()
 	}
 	if st.Quests == nil {
 		st.Quests = []domain.Quest{}
@@ -239,11 +247,11 @@ func (st *state) validate() error {
 			return fmt.Errorf("status が不正です: %s (%q)", q.ID, q.Status)
 		}
 		if q.Deadline != "" {
-			d, ok := domain.ParseGameDate(q.Deadline)
-			if !ok {
+			if d, ok := domain.ParseGameDate(q.Deadline); ok {
+				q.Deadline = d.String()
+			} else if strictDates {
 				return fmt.Errorf("deadline が不正です: %s (%q)", q.ID, q.Deadline)
 			}
-			q.Deadline = d.String()
 		}
 		if q.Delivery != nil {
 			if q.Delivery.Item == "" {

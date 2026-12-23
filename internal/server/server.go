@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"net/http"
@@ -16,9 +17,13 @@ import (
 
 // Body size caps. A status/count update is a tiny JSON document;
 // an import carries the whole state, so it gets a larger budget.
+// The import budget has headroom over 1MiB so that an export of a
+// state imported at just under 1MiB still re-imports after the
+// export adds fields the import lacked (version, generation,
+// currentDate).
 const (
 	maxPatchBodyBytes  = 4096
-	maxImportBodyBytes = 1 << 20
+	maxImportBodyBytes = 1<<20 + 64<<10
 )
 
 // headerStateGeneration carries the state generation (bumped on
@@ -157,6 +162,20 @@ func (s *Server) authorized(r *http.Request) bool {
 // over-limit body is detected) instead of decoding straight from
 // the stream matters: Decode stops after the first JSON value, so
 // trailing bytes past the limit would otherwise slip through.
+// decodeStrictJSON decodes one JSON value from body into v,
+// rejecting unknown fields and any trailing data after the value.
+func decodeStrictJSON(body []byte, v any) error {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return errors.New("JSONの後に余分なデータがあります")
+	}
+	return nil
+}
+
 func readBodyLimited(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, bool) {
 	body, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
 	if err != nil {
@@ -261,9 +280,7 @@ func (s *Server) handlePutFame(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Total *int `json:"total"`
 	}
-	dec := json.NewDecoder(bytes.NewReader(body))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&req); err != nil || req.Total == nil {
+	if err := decodeStrictJSON(body, &req); err != nil || req.Total == nil {
 		writeError(w, http.StatusBadRequest, "リクエストボディが不正です")
 		return
 	}
@@ -318,9 +335,7 @@ func (s *Server) handlePutDate(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Date *string `json:"date"`
 	}
-	dec := json.NewDecoder(bytes.NewReader(body))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&req); err != nil || req.Date == nil {
+	if err := decodeStrictJSON(body, &req); err != nil || req.Date == nil {
 		writeError(w, http.StatusBadRequest, "リクエストボディが不正です")
 		return
 	}

@@ -8,7 +8,9 @@ let stateGeneration: string | null = null
 
 function noteGeneration(res: Response): void {
   const gen = res.headers.get('X-State-Generation')
-  if (gen !== null) {
+  if (gen === null) return
+  // 世代は進む一方なので、遅れて届いた古い応答で巻き戻さない
+  if (stateGeneration === null || Number(gen) >= Number(stateGeneration)) {
     stateGeneration = gen
   }
 }

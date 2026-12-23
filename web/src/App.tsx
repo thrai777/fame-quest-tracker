@@ -150,30 +150,46 @@ export default function App() {
   const [dateLoaded, setDateLoaded] = useState(false)
   const [dateDirty, setDateDirty] = useState(false)
   const [dateUnavailable, setDateUnavailable] = useState(false)
+  // 日付の保存失敗はクエスト操作のエラー表示と分けて保持し、
+  // 次の編集か保存成功まで消さない
+  const [dateSaveError, setDateSaveError] = useState<string | null>(null)
   const [dataMessage, setDataMessage] = useState<string | null>(null)
   const importInputRef = useRef<HTMLInputElement>(null)
   const fameEditGenerationRef = useRef<string | null>(null)
   const dateEditGenerationRef = useRef<string | null>(null)
+  // インポート・再取得のたびに進め、初期取得の古い応答を捨てる
+  const stateEpochRef = useRef(0)
+  // 保存リクエストの直列化用（古い値が後から届いて上書きしない）
+  const fameSaveChainRef = useRef<Promise<void>>(Promise.resolve())
+  const dateSaveChainRef = useRef<Promise<void>>(Promise.resolve())
 
   useEffect(() => {
     const controller = new AbortController()
+    // インポート・再取得が先に完了していたら、初期取得の古い
+    // 応答で画面を巻き戻さない
+    const epoch = stateEpochRef.current
+    const stale = () => stateEpochRef.current !== epoch
     fetchQuests(controller.signal)
       .then((data) => {
+        if (stale()) return
         setQuests(data)
         setLoading(false)
       })
       .catch((e: unknown) => {
         if (e instanceof DOMException && e.name === 'AbortError') return
+        if (stale()) return
         setError(e instanceof Error ? e.message : '不明なエラーが発生しました')
         setLoading(false)
       })
     fetchFameTotal()
       .then((total) => {
+        if (stale()) return
         setFameTotal(total)
         setFameLoaded(true)
         setFameUnavailable(false)
       })
       .catch(() => {
+        if (stale()) return
         // 取得できないまま編集を保存しないよう、入力を止めて知らせる
         setFameUnavailable(true)
         setUpdateError(
@@ -182,11 +198,13 @@ export default function App() {
       })
     fetchCurrentDate()
       .then((date) => {
+        if (stale()) return
         setCurrentDate(date)
         setDateLoaded(true)
         setDateUnavailable(false)
       })
       .catch(() => {
+        if (stale()) return
         setDateUnavailable(true)
         setUpdateError(
           'ゲーム内日付を取得できませんでした。ページを再読み込みしてください',
@@ -197,6 +215,7 @@ export default function App() {
 
   // サーバーの最新状態を取り直す（世代競合時の復旧用）。
   const refreshFromServer = async () => {
+    stateEpochRef.current += 1
     const [data, total, date] = await Promise.all([
       fetchQuests(),
       fetchFameTotal(),
@@ -231,8 +250,12 @@ export default function App() {
     if (!fameLoaded || !fameDirty) return
     const timer = setTimeout(() => {
       setFameDirty(false)
-      updateFameTotal(fameTotal, fameEditGenerationRef.current).catch(
-        (e: unknown) => {
+      // 値と編集時の世代をここで固定し、前の保存が終わってから
+      // 送る（古い値が後から届いて新しい値を上書きしない）
+      const total = fameTotal
+      const generation = fameEditGenerationRef.current
+      fameSaveChainRef.current = fameSaveChainRef.current.then(() =>
+        updateFameTotal(total, generation).catch((e: unknown) => {
           if (e instanceof ConflictError) {
             handleConflict()
           } else {
@@ -240,7 +263,7 @@ export default function App() {
               e instanceof Error ? e.message : '名声合計の保存に失敗しました',
             )
           }
-        },
+        }),
       )
     }, 600)
     return () => clearTimeout(timer)
@@ -256,18 +279,22 @@ export default function App() {
     if (currentDate !== '' && parseGameDate(currentDate) === null) return
     const timer = setTimeout(() => {
       setDateDirty(false)
-      updateCurrentDate(currentDate, dateEditGenerationRef.current).catch(
-        (e: unknown) => {
-          if (e instanceof ConflictError) {
-            handleConflict()
-          } else {
-            setUpdateError(
-              e instanceof Error
-                ? e.message
-                : 'ゲーム内日付の保存に失敗しました',
-            )
-          }
-        },
+      const date = currentDate
+      const generation = dateEditGenerationRef.current
+      dateSaveChainRef.current = dateSaveChainRef.current.then(() =>
+        updateCurrentDate(date, generation)
+          .then(() => setDateSaveError(null))
+          .catch((e: unknown) => {
+            if (e instanceof ConflictError) {
+              handleConflict()
+            } else {
+              setDateSaveError(
+                e instanceof Error
+                  ? e.message
+                  : 'ゲーム内日付の保存に失敗しました',
+              )
+            }
+          }),
       )
     }, 600)
     return () => clearTimeout(timer)
@@ -322,16 +349,24 @@ export default function App() {
     setUpdateError(null)
     try {
       await importState(await file.text())
+      stateEpochRef.current += 1
       const [data, total, date] = await Promise.all([
         fetchQuests(),
         fetchFameTotal(),
         fetchCurrentDate(),
       ])
       setQuests(data)
+      setFameDirty(false)
       setFameTotal(total)
       setFameLoaded(true)
+      setFameUnavailable(false)
+      // 未保存の編集を持ち越さない（古い世代での不要な保存と
+      // 競合表示を防ぐ）
+      setDateDirty(false)
       setCurrentDate(date)
       setDateLoaded(true)
+      setDateUnavailable(false)
+      setDateSaveError(null)
       setDataMessage('インポートしました')
     } catch (e: unknown) {
       if (e instanceof ConflictError) {
@@ -420,6 +455,7 @@ export default function App() {
               aria-invalid={dateInvalid}
               onChange={(e) => {
                 dateEditGenerationRef.current = currentGeneration()
+                setDateSaveError(null)
                 setDateDirty(true)
                 setCurrentDate(e.target.value)
               }}
@@ -428,6 +464,7 @@ export default function App() {
           {dateInvalid && (
             <span className="date-hint">「月/日」の形式で入力してください</span>
           )}
+          {dateSaveError && <span className="date-hint">{dateSaveError}</span>}
         </div>
         <div className="data-controls">
           <a className="data-button" href="/api/export" download>

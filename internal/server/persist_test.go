@@ -428,3 +428,46 @@ func TestImportCurrentDate(t *testing.T) {
 		t.Errorf("v2 import clear date = %q, want empty", got)
 	}
 }
+
+func TestLoadLegacyDeadline(t *testing.T) {
+	// 期日検証が入る前のデータファイル（自由形式の期日）でも
+	// 起動でき、期日はそのまま保持されること
+	path := filepath.Join(t.TempDir(), "quests.json")
+	legacy := `{"version":1,"fameTotal":100,"quests":[{"id":"a","name":"A","points":10,"route":"カイ編","deadline":"未定","status":"in_progress"}]}`
+	if err := os.WriteFile(path, []byte(legacy), 0o600); err != nil {
+		t.Fatalf("write legacy file: %v", err)
+	}
+	s, err := NewWithDataFile(path)
+	if err != nil {
+		t.Fatalf("NewWithDataFile with legacy deadline: %v", err)
+	}
+	rec := doRequest(t, s, http.MethodGet, "/api/quests", "")
+	var quests []domain.Quest
+	if err := json.NewDecoder(rec.Body).Decode(&quests); err != nil {
+		t.Fatalf("decode quests: %v", err)
+	}
+	if len(quests) != 1 || quests[0].Deadline != "未定" {
+		t.Errorf("legacy deadline not preserved: %+v", quests)
+	}
+	// 同じ内容のインポートは厳格に拒否される
+	rec = doRequest(t, s, http.MethodPost, "/api/import", legacy)
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("import legacy deadline: expected 400, got %d", rec.Code)
+	}
+}
+
+func TestPutRejectsTrailingData(t *testing.T) {
+	s := New(domain.SeedQuests())
+	for _, c := range []struct{ path, body string }{
+		{"/api/date", `{"date":"8/5"} garbage`},
+		{"/api/date", `{"date":"8/5"}{"date":"8/6"}`},
+		{"/api/fame", `{"total":100} garbage`},
+	} {
+		if rec := doRequest(t, s, http.MethodPut, c.path, c.body); rec.Code != http.StatusBadRequest {
+			t.Errorf("PUT %s %s: expected 400, got %d", c.path, c.body, rec.Code)
+		}
+	}
+	if got := getDate(t, s); got != domain.SeedCurrentDate {
+		t.Errorf("date changed after rejected PUTs: %q", got)
+	}
+}
