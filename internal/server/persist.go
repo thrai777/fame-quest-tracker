@@ -16,24 +16,36 @@ import (
 )
 
 // stateVersion is the current export/data-file format version.
-const stateVersion = 1
+// Version 2 added currentDate; version 1 documents (without it)
+// are still accepted on load and import.
+const stateVersion = 2
 
 // state is the whole persisted document: the data file on disk and
 // the export/import payload share this exact shape. Generation is
 // bumped on every import so clients holding a pre-import view can
 // be detected and rejected instead of writing into replaced data.
+// CurrentDate is the in-game date ("month/day", empty when unset)
+// that deadline alerts are measured against.
 type state struct {
-	Version    int            `json:"version"`
-	FameTotal  int            `json:"fameTotal"`
-	Generation int64          `json:"generation"`
-	Quests     []domain.Quest `json:"quests"`
+	Version     int            `json:"version"`
+	FameTotal   int            `json:"fameTotal"`
+	CurrentDate string         `json:"currentDate"`
+	Generation  int64          `json:"generation"`
+	Quests      []domain.Quest `json:"quests"`
+
+	// currentDateSet records whether the decoded document actually
+	// carried currentDate. An import without it (a version 1 file)
+	// keeps the server's current date instead of clearing it.
+	currentDateSet bool
 }
 
 func seedState() state {
 	return state{
-		Version:   stateVersion,
-		FameTotal: domain.SeedFameTotal,
-		Quests:    domain.SeedQuests(),
+		Version:        stateVersion,
+		FameTotal:      domain.SeedFameTotal,
+		CurrentDate:    domain.SeedCurrentDate,
+		Quests:         domain.SeedQuests(),
+		currentDateSet: true,
 	}
 }
 
@@ -46,13 +58,19 @@ type stateWire struct {
 	FameTotal  *int            `json:"fameTotal"`
 	Generation *int64          `json:"generation"`
 	Quests     *[]domain.Quest `json:"quests"`
+	// RawMessage (not a pointer) so an explicit null stays visible
+	// and is rejected instead of being treated like an absent field
+	// (which keeps the current date).
+	CurrentDate json.RawMessage `json:"currentDate"`
 }
 
 // decodeState parses and validates a state document. fameTotal and
 // quests must be present (an explicitly empty quest list is fine);
 // unknown fields are rejected. When requireVersion is set (import),
-// the format version must be present and current; the data file
-// written before versioning existed is still accepted on load.
+// the format version must be present and supported (1 or current);
+// the data file written before versioning existed is still accepted
+// on load. currentDate may be absent (version 1 documents); the
+// returned state's currentDateSet says whether it was present.
 func decodeState(data []byte, requireVersion bool) (state, error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
@@ -73,16 +91,27 @@ func decodeState(data []byte, requireVersion bool) (state, error) {
 	if wire.Version != nil {
 		version = *wire.Version
 	}
-	if requireVersion && version != stateVersion {
+	if requireVersion && version == 0 {
 		return state{}, fmt.Errorf("対応していないフォーマットバージョンです: %d", version)
 	}
-	if version != 0 && version != stateVersion {
+	if version < 0 || version > stateVersion {
 		return state{}, fmt.Errorf("対応していないフォーマットバージョンです: %d", version)
 	}
 	st := state{
 		Version:   stateVersion,
 		FameTotal: *wire.FameTotal,
 		Quests:    *wire.Quests,
+	}
+	if wire.CurrentDate != nil {
+		// Unmarshaling null into a string is a silent no-op, so
+		// reject it explicitly.
+		if string(wire.CurrentDate) == "null" {
+			return state{}, fmt.Errorf("currentDate が不正です")
+		}
+		if err := json.Unmarshal(wire.CurrentDate, &st.CurrentDate); err != nil {
+			return state{}, fmt.Errorf("currentDate が不正です")
+		}
+		st.currentDateSet = true
 	}
 	if wire.Generation != nil {
 		st.Generation = *wire.Generation
@@ -180,6 +209,13 @@ func (st *state) validate() error {
 	if st.FameTotal < 0 {
 		st.FameTotal = 0
 	}
+	if st.CurrentDate != "" {
+		d, ok := domain.ParseGameDate(st.CurrentDate)
+		if !ok {
+			return fmt.Errorf("currentDate が不正です: %q", st.CurrentDate)
+		}
+		st.CurrentDate = d.String()
+	}
 	if st.Quests == nil {
 		st.Quests = []domain.Quest{}
 	}
@@ -201,6 +237,13 @@ func (st *state) validate() error {
 		}
 		if !q.Status.Valid() {
 			return fmt.Errorf("status が不正です: %s (%q)", q.ID, q.Status)
+		}
+		if q.Deadline != "" {
+			d, ok := domain.ParseGameDate(q.Deadline)
+			if !ok {
+				return fmt.Errorf("deadline が不正です: %s (%q)", q.ID, q.Deadline)
+			}
+			q.Deadline = d.String()
 		}
 		if q.Delivery != nil {
 			if q.Delivery.Item == "" {

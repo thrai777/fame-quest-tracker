@@ -3,13 +3,16 @@ import './App.css'
 import {
   ConflictError,
   currentGeneration,
+  fetchCurrentDate,
   fetchFameTotal,
   fetchQuests,
   importState,
+  updateCurrentDate,
   updateFameTotal,
   updateQuestCollectedDelta,
   updateQuestStatus,
 } from './api'
+import { daysUntil, deadlineLabel, deadlineLevel, parseGameDate } from './date'
 import { fameProgress, pointsToLevel } from './fame'
 import type { Quest, QuestStatus } from './types'
 
@@ -80,6 +83,8 @@ function DeliveryProgress({
 interface QuestCardProps {
   quest: Quest
   updating: boolean
+  // 期日までの残り日数。期日なし・完了/失敗・現在日付未設定なら null
+  daysRemaining: number | null
   onStatusChange: (quest: Quest, status: QuestStatus) => void
   onDeliveryChange: (quest: Quest, delta: number) => void
 }
@@ -87,6 +92,7 @@ interface QuestCardProps {
 function QuestCard({
   quest,
   updating,
+  daysRemaining,
   onStatusChange,
   onDeliveryChange,
 }: QuestCardProps) {
@@ -112,6 +118,13 @@ function QuestCard({
         <span>{quest.points} pt</span>
         <span>{quest.route}</span>
         {quest.deadline && <span>期日: {quest.deadline}</span>}
+        {daysRemaining !== null && (
+          <span
+            className={`deadline-badge deadline-${deadlineLevel(daysRemaining)}`}
+          >
+            {deadlineLabel(daysRemaining)}
+          </span>
+        )}
       </div>
       {quest.note && <div className="quest-note">{quest.note}</div>}
       <DeliveryProgress
@@ -133,9 +146,14 @@ export default function App() {
   const [fameLoaded, setFameLoaded] = useState(false)
   const [fameDirty, setFameDirty] = useState(false)
   const [fameUnavailable, setFameUnavailable] = useState(false)
+  const [currentDate, setCurrentDate] = useState('')
+  const [dateLoaded, setDateLoaded] = useState(false)
+  const [dateDirty, setDateDirty] = useState(false)
+  const [dateUnavailable, setDateUnavailable] = useState(false)
   const [dataMessage, setDataMessage] = useState<string | null>(null)
   const importInputRef = useRef<HTMLInputElement>(null)
   const fameEditGenerationRef = useRef<string | null>(null)
+  const dateEditGenerationRef = useRef<string | null>(null)
 
   useEffect(() => {
     const controller = new AbortController()
@@ -162,17 +180,37 @@ export default function App() {
           '名声合計を取得できませんでした。ページを再読み込みしてください',
         )
       })
+    fetchCurrentDate()
+      .then((date) => {
+        setCurrentDate(date)
+        setDateLoaded(true)
+        setDateUnavailable(false)
+      })
+      .catch(() => {
+        setDateUnavailable(true)
+        setUpdateError(
+          'ゲーム内日付を取得できませんでした。ページを再読み込みしてください',
+        )
+      })
     return () => controller.abort()
   }, [])
 
   // サーバーの最新状態を取り直す（世代競合時の復旧用）。
   const refreshFromServer = async () => {
-    const [data, total] = await Promise.all([fetchQuests(), fetchFameTotal()])
+    const [data, total, date] = await Promise.all([
+      fetchQuests(),
+      fetchFameTotal(),
+      fetchCurrentDate(),
+    ])
     setQuests(data)
     setFameDirty(false)
     setFameTotal(total)
     setFameLoaded(true)
     setFameUnavailable(false)
+    setDateDirty(false)
+    setCurrentDate(date)
+    setDateLoaded(true)
+    setDateUnavailable(false)
   }
 
   const handleConflict = () => {
@@ -210,6 +248,31 @@ export default function App() {
     // fameTotal / fameDirty の変化で十分
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fameTotal, fameLoaded, fameDirty])
+
+  // ゲーム内日付も名声合計と同じく、編集したときだけ少し待って
+  // 保存する。不正な形式（入力途中など）は保存しない。
+  useEffect(() => {
+    if (!dateLoaded || !dateDirty) return
+    if (currentDate !== '' && parseGameDate(currentDate) === null) return
+    const timer = setTimeout(() => {
+      setDateDirty(false)
+      updateCurrentDate(currentDate, dateEditGenerationRef.current).catch(
+        (e: unknown) => {
+          if (e instanceof ConflictError) {
+            handleConflict()
+          } else {
+            setUpdateError(
+              e instanceof Error
+                ? e.message
+                : 'ゲーム内日付の保存に失敗しました',
+            )
+          }
+        },
+      )
+    }, 600)
+    return () => clearTimeout(timer)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentDate, dateLoaded, dateDirty])
 
   const applyUpdate = (quest: Quest, request: Promise<Quest>) => {
     setUpdatingIds((prev) => new Set(prev).add(quest.id))
@@ -259,10 +322,16 @@ export default function App() {
     setUpdateError(null)
     try {
       await importState(await file.text())
-      const [data, total] = await Promise.all([fetchQuests(), fetchFameTotal()])
+      const [data, total, date] = await Promise.all([
+        fetchQuests(),
+        fetchFameTotal(),
+        fetchCurrentDate(),
+      ])
       setQuests(data)
       setFameTotal(total)
       setFameLoaded(true)
+      setCurrentDate(date)
+      setDateLoaded(true)
       setDataMessage('インポートしました')
     } catch (e: unknown) {
       if (e instanceof ConflictError) {
@@ -277,6 +346,25 @@ export default function App() {
 
   const inProgress = quests.filter((q) => q.status === 'in_progress')
   const totalPoints = inProgress.reduce((sum, q) => sum + q.points, 0)
+
+  // 期日アラート: 未完了で期日のあるクエストは残り日数の少ない順に
+  // 先頭へ寄せ、それ以外は元の順序のまま後ろに置く。
+  const daysRemainingOf = (quest: Quest): number | null => {
+    if (!quest.deadline) return null
+    if (quest.status === 'completed' || quest.status === 'failed') return null
+    if (currentDate === '') return null
+    return daysUntil(currentDate, quest.deadline)
+  }
+  const sortedQuests = quests
+    .map((quest, index) => ({ quest, index, days: daysRemainingOf(quest) }))
+    .sort((a, b) => {
+      if (a.days !== null && b.days !== null) return a.days - b.days
+      if (a.days !== null) return -1
+      if (b.days !== null) return 1
+      return a.index - b.index
+    })
+
+  const dateInvalid = currentDate !== '' && parseGameDate(currentDate) === null
 
   const fame = fameProgress(fameTotal)
   const toLevel8 = pointsToLevel(fameTotal, 8)
@@ -320,6 +408,27 @@ export default function App() {
           )}
           {toLevel8 > 0 && <span>Lv8まであと {toLevel8} pt</span>}
         </div>
+        <div className="current-date">
+          <label className="date-input">
+            ゲーム内日付
+            <input
+              type="text"
+              inputMode="numeric"
+              placeholder="7/29"
+              value={currentDate}
+              disabled={dateUnavailable}
+              aria-invalid={dateInvalid}
+              onChange={(e) => {
+                dateEditGenerationRef.current = currentGeneration()
+                setDateDirty(true)
+                setCurrentDate(e.target.value)
+              }}
+            />
+          </label>
+          {dateInvalid && (
+            <span className="date-hint">「月/日」の形式で入力してください</span>
+          )}
+        </div>
         <div className="data-controls">
           <a className="data-button" href="/api/export" download>
             エクスポート
@@ -357,11 +466,12 @@ export default function App() {
         {updateError && <p className="error">{updateError}</p>}
         {!loading && !error && (
           <ul className="quest-list">
-            {quests.map((q) => (
+            {sortedQuests.map(({ quest: q, days }) => (
               <QuestCard
                 key={q.id}
                 quest={q}
                 updating={updatingIds.has(q.id)}
+                daysRemaining={days}
                 onStatusChange={handleStatusChange}
                 onDeliveryChange={handleDeliveryChange}
               />

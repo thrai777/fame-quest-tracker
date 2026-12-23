@@ -30,17 +30,22 @@ const headerStateGeneration = "X-State-Generation"
 // Server serves the API. State is kept in memory and, when a data
 // file is configured, persisted to it as JSON on every change.
 type Server struct {
-	mu         sync.RWMutex
-	quests     []domain.Quest
-	fameTotal  int
-	generation int64
-	dataFile   string // empty means in-memory only
-	apiToken   string
+	mu          sync.RWMutex
+	quests      []domain.Quest
+	fameTotal   int
+	currentDate string // in-game date "month/day", empty when unset
+	generation  int64
+	dataFile    string // empty means in-memory only
+	apiToken    string
 }
 
 // New creates an in-memory Server serving the given quests.
 func New(quests []domain.Quest) *Server {
-	return &Server{quests: quests, fameTotal: domain.SeedFameTotal}
+	return &Server{
+		quests:      quests,
+		fameTotal:   domain.SeedFameTotal,
+		currentDate: domain.SeedCurrentDate,
+	}
 }
 
 // NewWithDataFile creates a Server whose state is loaded from the
@@ -52,10 +57,11 @@ func NewWithDataFile(path string) (*Server, error) {
 		return nil, err
 	}
 	return &Server{
-		quests:     st.Quests,
-		fameTotal:  st.FameTotal,
-		generation: st.Generation,
-		dataFile:   path,
+		quests:      st.Quests,
+		fameTotal:   st.FameTotal,
+		currentDate: st.CurrentDate,
+		generation:  st.Generation,
+		dataFile:    path,
 	}, nil
 }
 
@@ -75,6 +81,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PATCH /api/quests/{id}", s.handleUpdateQuest)
 	mux.HandleFunc("GET /api/fame", s.handleGetFame)
 	mux.HandleFunc("PUT /api/fame", s.handlePutFame)
+	mux.HandleFunc("GET /api/date", s.handleGetDate)
+	mux.HandleFunc("PUT /api/date", s.handlePutDate)
 	mux.HandleFunc("GET /api/export", s.handleExport)
 	mux.HandleFunc("POST /api/import", s.handleImport)
 	return mux
@@ -87,10 +95,11 @@ func (s *Server) saveLocked() error {
 		return nil
 	}
 	return saveState(s.dataFile, state{
-		Version:    stateVersion,
-		FameTotal:  s.fameTotal,
-		Generation: s.generation,
-		Quests:     s.quests,
+		Version:     stateVersion,
+		FameTotal:   s.fameTotal,
+		CurrentDate: s.currentDate,
+		Generation:  s.generation,
+		Quests:      s.quests,
 	})
 }
 
@@ -281,13 +290,76 @@ func (s *Server) handlePutFame(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, fameResponse{Total: s.fameTotal})
 }
 
+type dateResponse struct {
+	Date string `json:"date"`
+}
+
+func (s *Server) handleGetDate(w http.ResponseWriter, r *http.Request) {
+	s.mu.RLock()
+	date := s.currentDate
+	s.setGenerationHeader(w)
+	s.mu.RUnlock()
+	writeJSON(w, http.StatusOK, dateResponse{Date: date})
+}
+
+// handlePutDate sets the current in-game date that deadline alerts
+// are measured against. An empty date clears it (alerts off).
+func (s *Server) handlePutDate(w http.ResponseWriter, r *http.Request) {
+	if !s.authorized(r) {
+		writeError(w, http.StatusUnauthorized, "認証が必要です")
+		return
+	}
+	body, ok := readBodyLimited(w, r, maxPatchBodyBytes)
+	if !ok {
+		return
+	}
+	// Pointer field so a missing or null date is rejected instead
+	// of silently clearing the current date.
+	var req struct {
+		Date *string `json:"date"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil || req.Date == nil {
+		writeError(w, http.StatusBadRequest, "リクエストボディが不正です")
+		return
+	}
+	date := ""
+	if *req.Date != "" {
+		d, valid := domain.ParseGameDate(*req.Date)
+		if !valid {
+			writeError(w, http.StatusBadRequest, "日付が不正です（例: 7/29）")
+			return
+		}
+		date = d.String()
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.generationMatches(r) {
+		writeError(w, http.StatusConflict, "データが更新されています。再読み込みしてください")
+		return
+	}
+	before := s.currentDate
+	s.currentDate = date
+	if err := s.saveLocked(); err != nil {
+		s.currentDate = before
+		log.Printf("データの保存に失敗しました: %v", err)
+		writeError(w, http.StatusInternalServerError, "データの保存に失敗しました")
+		return
+	}
+	s.setGenerationHeader(w)
+	writeJSON(w, http.StatusOK, dateResponse{Date: s.currentDate})
+}
+
 func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 	s.mu.RLock()
 	st := state{
-		Version:    stateVersion,
-		FameTotal:  s.fameTotal,
-		Generation: s.generation,
-		Quests:     cloneQuests(s.quests),
+		Version:     stateVersion,
+		FameTotal:   s.fameTotal,
+		CurrentDate: s.currentDate,
+		Generation:  s.generation,
+		Quests:      cloneQuests(s.quests),
 	}
 	s.setGenerationHeader(w)
 	s.mu.RUnlock()
@@ -329,10 +401,11 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 	// import can be undone by restoring the .bak file.
 	if s.dataFile != "" {
 		current := state{
-			Version:    stateVersion,
-			FameTotal:  s.fameTotal,
-			Generation: s.generation,
-			Quests:     s.quests,
+			Version:     stateVersion,
+			FameTotal:   s.fameTotal,
+			CurrentDate: s.currentDate,
+			Generation:  s.generation,
+			Quests:      s.quests,
 		}
 		if err := saveState(s.dataFile+".bak", current); err != nil {
 			log.Printf("バックアップの保存に失敗しました: %v", err)
@@ -340,21 +413,27 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	beforeQuests, beforeFame, beforeGen := s.quests, s.fameTotal, s.generation
+	beforeQuests, beforeFame, beforeDate, beforeGen := s.quests, s.fameTotal, s.currentDate, s.generation
 	s.quests, s.fameTotal = st.Quests, st.FameTotal
+	// A version 1 import carries no currentDate; keep the current
+	// one rather than clearing the alert baseline.
+	if st.currentDateSet {
+		s.currentDate = st.CurrentDate
+	}
 	s.generation++
 	if err := s.saveLocked(); err != nil {
-		s.quests, s.fameTotal, s.generation = beforeQuests, beforeFame, beforeGen
+		s.quests, s.fameTotal, s.currentDate, s.generation = beforeQuests, beforeFame, beforeDate, beforeGen
 		log.Printf("データの保存に失敗しました: %v", err)
 		writeError(w, http.StatusInternalServerError, "データの保存に失敗しました")
 		return
 	}
 	s.setGenerationHeader(w)
 	writeJSON(w, http.StatusOK, state{
-		Version:    stateVersion,
-		FameTotal:  s.fameTotal,
-		Generation: s.generation,
-		Quests:     cloneQuests(s.quests),
+		Version:     stateVersion,
+		FameTotal:   s.fameTotal,
+		CurrentDate: s.currentDate,
+		Generation:  s.generation,
+		Quests:      cloneQuests(s.quests),
 	})
 }
 
