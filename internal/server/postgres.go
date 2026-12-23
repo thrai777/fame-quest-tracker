@@ -29,10 +29,17 @@ const historyLimit = 200
 // hundred milliseconds; 10s leaves ample room.
 const dbTimeout = 10 * time.Second
 
+// startupTimeout bounds connecting and migrating at startup, so an
+// unresponsive database fails fast instead of hanging before the
+// HTTP listener starts. It is longer than dbTimeout because a
+// cold Neon compute plus migrations can take a while.
+const startupTimeout = 30 * time.Second
+
 // postgresStorage stores the state document as one jsonb row in
 // Postgres (Neon in production). Every save archives the replaced
-// state into state_history in the same transaction, and imports
-// archive the pre-import state with reason "import".
+// state into state_history in the same transaction (imports use
+// reason "import"), and a version column provides optimistic
+// locking against overlapping instances.
 type postgresStorage struct {
 	pool    *pgxpool.Pool
 	queries *db.Queries
@@ -41,8 +48,10 @@ type postgresStorage struct {
 // NewWithDatabaseURL creates a Server whose state is stored in the
 // Postgres database at url (a Neon pooled connection string in
 // production). Migrations run on startup; an empty database is
-// seeded. The server keeps state in memory and writes through, so
-// run a single instance (Cloud Run: max-instances=1).
+// seeded. The server keeps state in memory and writes through
+// with optimistic locking, so overlapping instances during a
+// deploy cannot silently overwrite each other; running a single
+// instance (Cloud Run: max-instances=1) still avoids conflicts.
 func NewWithDatabaseURL(ctx context.Context, url string) (*Server, error) {
 	store, err := newPostgresStorage(ctx, url)
 	if err != nil {
@@ -52,6 +61,8 @@ func NewWithDatabaseURL(ctx context.Context, url string) (*Server, error) {
 }
 
 func newPostgresStorage(ctx context.Context, url string) (*postgresStorage, error) {
+	ctx, cancel := context.WithTimeout(ctx, startupTimeout)
+	defer cancel()
 	config, err := pgxpool.ParseConfig(url)
 	if err != nil {
 		return nil, fmt.Errorf("データベースURLが不正です: %w", err)
@@ -83,76 +94,90 @@ func runMigrations(ctx context.Context, pool *pgxpool.Pool) error {
 	return nil
 }
 
-func (p *postgresStorage) load() (state, error) {
+func (p *postgresStorage) load() (state, int64, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), dbTimeout)
 	defer cancel()
-	data, err := p.queries.GetState(ctx)
+	row, err := p.queries.GetState(ctx)
 	if errors.Is(err, pgx.ErrNoRows) {
 		st := seedState()
-		if err := p.save(st); err != nil {
-			return state{}, err
+		data, err := json.Marshal(st)
+		if err != nil {
+			return state{}, 0, err
 		}
-		return st, nil
+		if err := p.queries.InsertState(ctx, data); err != nil {
+			return state{}, 0, err
+		}
+		return st, 0, nil
 	}
 	if err != nil {
-		return state{}, fmt.Errorf("状態の読み込みに失敗しました: %w", err)
+		return state{}, 0, fmt.Errorf("状態の読み込みに失敗しました: %w", err)
 	}
 	// Same lenient validation as loading a data file: free-form
 	// deadlines from before validation existed must not block
 	// startup.
-	st, err := decodeState(data, false)
+	st, err := decodeState(row.State, false)
 	if err != nil {
-		return state{}, fmt.Errorf("保存された状態が不正です: %w", err)
+		return state{}, 0, fmt.Errorf("保存された状態が不正です: %w", err)
 	}
-	return st, nil
+	return st, row.Version, nil
 }
 
-func (p *postgresStorage) save(st state) error {
+func (p *postgresStorage) save(st state, expectedVersion int64) (int64, error) {
+	return p.write(st, expectedVersion, "save")
+}
+
+func (p *postgresStorage) replace(st state, expectedVersion int64) (int64, error) {
+	return p.write(st, expectedVersion, "import")
+}
+
+// write archives the current stored state, then replaces it, in
+// one transaction guarded by the expected version. A failed or
+// conflicting write therefore leaves both the state and the
+// history untouched.
+func (p *postgresStorage) write(st state, expectedVersion int64, reason string) (int64, error) {
 	data, err := json.Marshal(st)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), dbTimeout)
 	defer cancel()
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	q := p.queries.WithTx(tx)
-	// Archive the state being replaced, so every save is undoable
-	// from state_history.
-	if prev, err := q.GetState(ctx); err == nil {
-		if err := q.InsertHistory(ctx, db.InsertHistoryParams{
-			State:  prev,
-			Reason: "save",
-		}); err != nil {
-			return err
-		}
-	} else if !errors.Is(err, pgx.ErrNoRows) {
-		return err
+	current, err := q.GetStateForUpdate(ctx)
+	if errors.Is(err, pgx.ErrNoRows) {
+		// load() seeds the row at startup; reaching here means it
+		// was deleted underneath us. Treat it as a conflict so the
+		// server resyncs (and reseeds) instead of guessing.
+		return 0, errVersionConflict
 	}
-	if err := q.UpsertState(ctx, data); err != nil {
-		return err
+	if err != nil {
+		return 0, err
+	}
+	if current.Version != expectedVersion {
+		return 0, errVersionConflict
+	}
+	if err := q.InsertHistory(ctx, db.InsertHistoryParams{
+		State:  current.State,
+		Reason: reason,
+	}); err != nil {
+		return 0, err
+	}
+	newVersion, err := q.UpdateState(ctx, db.UpdateStateParams{
+		State:   data,
+		Version: expectedVersion,
+	})
+	if err != nil {
+		return 0, err
 	}
 	if err := q.PruneHistory(ctx, historyLimit); err != nil {
-		return err
+		return 0, err
 	}
-	return tx.Commit(ctx)
-}
-
-func (p *postgresStorage) saveBackup(st state) error {
-	data, err := json.Marshal(st)
-	if err != nil {
-		return err
+	if err := tx.Commit(ctx); err != nil {
+		return 0, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), dbTimeout)
-	defer cancel()
-	if err := p.queries.InsertHistory(ctx, db.InsertHistoryParams{
-		State:  data,
-		Reason: "import",
-	}); err != nil {
-		return err
-	}
-	return p.queries.PruneHistory(ctx, historyLimit)
+	return newVersion, nil
 }

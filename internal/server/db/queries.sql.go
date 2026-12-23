@@ -10,14 +10,35 @@ import (
 )
 
 const getState = `-- name: GetState :one
-SELECT state FROM app_state WHERE id = 1
+SELECT state, version FROM app_state WHERE id = 1
 `
 
-func (q *Queries) GetState(ctx context.Context) ([]byte, error) {
+type GetStateRow struct {
+	State   []byte
+	Version int64
+}
+
+func (q *Queries) GetState(ctx context.Context) (GetStateRow, error) {
 	row := q.db.QueryRow(ctx, getState)
-	var state []byte
-	err := row.Scan(&state)
-	return state, err
+	var i GetStateRow
+	err := row.Scan(&i.State, &i.Version)
+	return i, err
+}
+
+const getStateForUpdate = `-- name: GetStateForUpdate :one
+SELECT state, version FROM app_state WHERE id = 1 FOR UPDATE
+`
+
+type GetStateForUpdateRow struct {
+	State   []byte
+	Version int64
+}
+
+func (q *Queries) GetStateForUpdate(ctx context.Context) (GetStateForUpdateRow, error) {
+	row := q.db.QueryRow(ctx, getStateForUpdate)
+	var i GetStateForUpdateRow
+	err := row.Scan(&i.State, &i.Version)
+	return i, err
 }
 
 const insertHistory = `-- name: InsertHistory :exec
@@ -34,6 +55,16 @@ func (q *Queries) InsertHistory(ctx context.Context, arg InsertHistoryParams) er
 	return err
 }
 
+const insertState = `-- name: InsertState :exec
+INSERT INTO app_state (id, state, version, updated_at)
+VALUES (1, $1, 0, now())
+`
+
+func (q *Queries) InsertState(ctx context.Context, state []byte) error {
+	_, err := q.db.Exec(ctx, insertState, state)
+	return err
+}
+
 const pruneHistory = `-- name: PruneHistory :exec
 DELETE FROM state_history
 WHERE id NOT IN (
@@ -46,14 +77,21 @@ func (q *Queries) PruneHistory(ctx context.Context, limit int32) error {
 	return err
 }
 
-const upsertState = `-- name: UpsertState :exec
-INSERT INTO app_state (id, state, updated_at)
-VALUES (1, $1, now())
-ON CONFLICT (id) DO UPDATE
-SET state = EXCLUDED.state, updated_at = now()
+const updateState = `-- name: UpdateState :one
+UPDATE app_state
+SET state = $1, version = version + 1, updated_at = now()
+WHERE id = 1 AND version = $2
+RETURNING version
 `
 
-func (q *Queries) UpsertState(ctx context.Context, state []byte) error {
-	_, err := q.db.Exec(ctx, upsertState, state)
-	return err
+type UpdateStateParams struct {
+	State   []byte
+	Version int64
+}
+
+func (q *Queries) UpdateState(ctx context.Context, arg UpdateStateParams) (int64, error) {
+	row := q.db.QueryRow(ctx, updateState, arg.State, arg.Version)
+	var version int64
+	err := row.Scan(&version)
+	return version, err
 }

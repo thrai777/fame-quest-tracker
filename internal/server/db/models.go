@@ -12,6 +12,7 @@ type AppState struct {
 	ID        int16
 	State     []byte
 	UpdatedAt pgtype.Timestamptz
+	Version   int64
 }
 
 type StateHistory struct {

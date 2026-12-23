@@ -35,13 +35,14 @@ const headerStateGeneration = "X-State-Generation"
 // Server serves the API. State is kept in memory and, when storage
 // is configured, persisted through it on every change.
 type Server struct {
-	mu          sync.RWMutex
-	quests      []domain.Quest
-	fameTotal   int
-	currentDate string // in-game date "month/day", empty when unset
-	generation  int64
-	store       storage // nil means in-memory only
-	apiToken    string
+	mu           sync.RWMutex
+	quests       []domain.Quest
+	fameTotal    int
+	currentDate  string // in-game date "month/day", empty when unset
+	generation   int64
+	store        storage // nil means in-memory only
+	storeVersion int64   // version of the state as loaded from store
+	apiToken     string
 }
 
 // New creates an in-memory Server serving the given quests.
@@ -62,16 +63,17 @@ func NewWithDataFile(path string) (*Server, error) {
 
 // newWithStorage creates a Server backed by the given storage.
 func newWithStorage(store storage) (*Server, error) {
-	st, err := store.load()
+	st, version, err := store.load()
 	if err != nil {
 		return nil, err
 	}
 	return &Server{
-		quests:      st.Quests,
-		fameTotal:   st.FameTotal,
-		currentDate: st.CurrentDate,
-		generation:  st.Generation,
-		store:       store,
+		quests:       st.Quests,
+		fameTotal:    st.FameTotal,
+		currentDate:  st.CurrentDate,
+		generation:   st.Generation,
+		store:        store,
+		storeVersion: version,
 	}, nil
 }
 
@@ -111,11 +113,55 @@ func (s *Server) Handler() http.Handler {
 
 // saveLocked persists the current state. Callers must hold s.mu.
 // It is a no-op for in-memory servers.
+//
+// On failure the in-memory state is resynced from storage before
+// returning the error: a version conflict means another instance
+// wrote first, and an ambiguous failure (e.g. the commit landed
+// but its response was lost) means storage may already hold the
+// new state. Either way, storage is the truth and memory must
+// match it; callers must not roll fields back themselves.
 func (s *Server) saveLocked() error {
+	return s.persistLocked(false)
+}
+
+// replaceLocked is saveLocked for imports: the replaced state is
+// kept as a restore point in the same atomic step.
+func (s *Server) replaceLocked() error {
+	return s.persistLocked(true)
+}
+
+func (s *Server) persistLocked(replace bool) error {
 	if s.store == nil {
 		return nil
 	}
-	return s.store.save(s.currentState())
+	write := s.store.save
+	if replace {
+		write = s.store.replace
+	}
+	version, err := write(s.currentState(), s.storeVersion)
+	if err == nil {
+		s.storeVersion = version
+		return nil
+	}
+	if st, version, lerr := s.store.load(); lerr == nil {
+		s.quests, s.fameTotal = st.Quests, st.FameTotal
+		s.currentDate, s.generation = st.CurrentDate, st.Generation
+		s.storeVersion = version
+	} else {
+		log.Printf("保存失敗後の再同期にも失敗しました: %v", lerr)
+	}
+	return err
+}
+
+// writeSaveError answers a failed persistLocked: 409 when another
+// instance wrote first (the client should reload), else 500.
+func writeSaveError(w http.ResponseWriter, err error) {
+	if errors.Is(err, errVersionConflict) {
+		writeError(w, http.StatusConflict, "データが更新されています。再読み込みしてください")
+		return
+	}
+	log.Printf("データの保存に失敗しました: %v", err)
+	writeError(w, http.StatusInternalServerError, "データの保存に失敗しました")
 }
 
 // setGenerationHeader reports the current generation. Callers must
@@ -242,7 +288,6 @@ func (s *Server) handleUpdateQuest(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "納品クエストではありません")
 			return
 		}
-		before := cloneQuests(s.quests[i : i+1])[0]
 		if req.Collected != nil {
 			s.quests[i].Delivery.SetCollected(*req.Collected)
 		} else if req.CollectedDelta != nil {
@@ -252,9 +297,7 @@ func (s *Server) handleUpdateQuest(w http.ResponseWriter, r *http.Request) {
 			s.quests[i].Status = *req.Status
 		}
 		if err := s.saveLocked(); err != nil {
-			s.quests[i] = before
-			log.Printf("データの保存に失敗しました: %v", err)
-			writeError(w, http.StatusInternalServerError, "データの保存に失敗しました")
+			writeSaveError(w, err)
 			return
 		}
 		s.setGenerationHeader(w)
@@ -305,12 +348,9 @@ func (s *Server) handlePutFame(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "データが更新されています。再読み込みしてください")
 		return
 	}
-	before := s.fameTotal
 	s.fameTotal = total
 	if err := s.saveLocked(); err != nil {
-		s.fameTotal = before
-		log.Printf("データの保存に失敗しました: %v", err)
-		writeError(w, http.StatusInternalServerError, "データの保存に失敗しました")
+		writeSaveError(w, err)
 		return
 	}
 	s.setGenerationHeader(w)
@@ -365,12 +405,9 @@ func (s *Server) handlePutDate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "データが更新されています。再読み込みしてください")
 		return
 	}
-	before := s.currentDate
 	s.currentDate = date
 	if err := s.saveLocked(); err != nil {
-		s.currentDate = before
-		log.Printf("データの保存に失敗しました: %v", err)
-		writeError(w, http.StatusInternalServerError, "データの保存に失敗しました")
+		writeSaveError(w, err)
 		return
 	}
 	s.setGenerationHeader(w)
@@ -422,16 +459,6 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "データが更新されています。再読み込みしてください")
 		return
 	}
-	// Keep a backup of the state being replaced, so a wrong-file
-	// import can be undone (the .bak file, or the history table).
-	if s.store != nil {
-		if err := s.store.saveBackup(s.currentState()); err != nil {
-			log.Printf("バックアップの保存に失敗しました: %v", err)
-			writeError(w, http.StatusInternalServerError, "バックアップの保存に失敗しました")
-			return
-		}
-	}
-	beforeQuests, beforeFame, beforeDate, beforeGen := s.quests, s.fameTotal, s.currentDate, s.generation
 	s.quests, s.fameTotal = st.Quests, st.FameTotal
 	// A version 1 import carries no currentDate; keep the current
 	// one rather than clearing the alert baseline.
@@ -439,10 +466,11 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 		s.currentDate = st.CurrentDate
 	}
 	s.generation++
-	if err := s.saveLocked(); err != nil {
-		s.quests, s.fameTotal, s.currentDate, s.generation = beforeQuests, beforeFame, beforeDate, beforeGen
-		log.Printf("データの保存に失敗しました: %v", err)
-		writeError(w, http.StatusInternalServerError, "データの保存に失敗しました")
+	// replaceLocked keeps the replaced state as a restore point
+	// in the same atomic step (the .bak file, or the history
+	// table), so a failed import consumes nothing.
+	if err := s.replaceLocked(); err != nil {
+		writeSaveError(w, err)
 		return
 	}
 	s.setGenerationHeader(w)
