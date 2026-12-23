@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 
 	"github.com/thrai777/fame-quest-tracker/internal/domain"
 )
@@ -230,6 +231,19 @@ func (st *state) validate(strictDates bool) error {
 	seen := make(map[string]bool, len(st.Quests))
 	for i := range st.Quests {
 		q := &st.Quests[i]
+		// Postgres jsonb cannot store NUL characters; reject them
+		// at import time (400) instead of failing the save (500).
+		// Loading an existing file stays lenient, like dates.
+		if strictDates {
+			for _, field := range []string{q.Name, q.Route, q.Note, q.Deadline} {
+				if strings.ContainsRune(field, '\x00') {
+					return fmt.Errorf("制御文字 (NUL) を含むクエストがあります: %s", q.ID)
+				}
+			}
+			if q.Delivery != nil && strings.ContainsRune(q.Delivery.Item, '\x00') {
+				return fmt.Errorf("制御文字 (NUL) を含むクエストがあります: %s", q.ID)
+			}
+		}
 		if !questIDPattern.MatchString(q.ID) {
 			return fmt.Errorf("クエスト id が不正です: %q", q.ID)
 		}
