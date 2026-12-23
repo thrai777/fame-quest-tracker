@@ -2,6 +2,7 @@
 package main
 
 import (
+	"context"
 	"log"
 	"net/http"
 	"os"
@@ -16,15 +17,28 @@ func main() {
 		port = "8080"
 	}
 
-	dataFile := os.Getenv("FQT_DATA_FILE")
-	if dataFile == "" {
-		dataFile = "data/quests.json"
+	// FQT_DATABASE_URL (Postgres, e.g. Neon) takes precedence over
+	// the local JSON data file.
+	var api *server.Server
+	if databaseURL := os.Getenv("FQT_DATABASE_URL"); databaseURL != "" {
+		var err error
+		api, err = server.NewWithDatabaseURL(context.Background(), databaseURL)
+		if err != nil {
+			log.Fatalf("データベースを開けません: %v", err)
+		}
+		log.Print("storage: postgres")
+	} else {
+		dataFile := os.Getenv("FQT_DATA_FILE")
+		if dataFile == "" {
+			dataFile = "data/quests.json"
+		}
+		var err error
+		api, err = server.NewWithDataFile(dataFile)
+		if err != nil {
+			log.Fatalf("データファイルを開けません: %v", err)
+		}
+		log.Printf("storage: file (%s)", dataFile)
 	}
-	api, err := server.NewWithDataFile(dataFile)
-	if err != nil {
-		log.Fatalf("データファイルを開けません: %v", err)
-	}
-	log.Printf("data file: %s", dataFile)
 
 	if token := os.Getenv("FQT_API_TOKEN"); token != "" {
 		// 外部公開時は変更系リクエストに X-API-Token ヘッダーを必須にする。

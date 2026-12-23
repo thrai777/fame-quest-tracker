@@ -32,15 +32,15 @@ const (
 // instead of writing into the new state.
 const headerStateGeneration = "X-State-Generation"
 
-// Server serves the API. State is kept in memory and, when a data
-// file is configured, persisted to it as JSON on every change.
+// Server serves the API. State is kept in memory and, when storage
+// is configured, persisted through it on every change.
 type Server struct {
 	mu          sync.RWMutex
 	quests      []domain.Quest
 	fameTotal   int
 	currentDate string // in-game date "month/day", empty when unset
 	generation  int64
-	dataFile    string // empty means in-memory only
+	store       storage // nil means in-memory only
 	apiToken    string
 }
 
@@ -57,7 +57,12 @@ func New(quests []domain.Quest) *Server {
 // JSON file at path (seeded and created when missing) and saved
 // back on every change.
 func NewWithDataFile(path string) (*Server, error) {
-	st, err := loadState(path)
+	return newWithStorage(fileStorage{path: path})
+}
+
+// newWithStorage creates a Server backed by the given storage.
+func newWithStorage(store storage) (*Server, error) {
+	st, err := store.load()
 	if err != nil {
 		return nil, err
 	}
@@ -66,8 +71,19 @@ func NewWithDataFile(path string) (*Server, error) {
 		fameTotal:   st.FameTotal,
 		currentDate: st.CurrentDate,
 		generation:  st.Generation,
-		dataFile:    path,
+		store:       store,
 	}, nil
+}
+
+// currentState snapshots the in-memory state. Callers must hold s.mu.
+func (s *Server) currentState() state {
+	return state{
+		Version:     stateVersion,
+		FameTotal:   s.fameTotal,
+		CurrentDate: s.currentDate,
+		Generation:  s.generation,
+		Quests:      s.quests,
+	}
 }
 
 // SetAPIToken enables token authentication for mutating requests.
@@ -96,16 +112,10 @@ func (s *Server) Handler() http.Handler {
 // saveLocked persists the current state. Callers must hold s.mu.
 // It is a no-op for in-memory servers.
 func (s *Server) saveLocked() error {
-	if s.dataFile == "" {
+	if s.store == nil {
 		return nil
 	}
-	return saveState(s.dataFile, state{
-		Version:     stateVersion,
-		FameTotal:   s.fameTotal,
-		CurrentDate: s.currentDate,
-		Generation:  s.generation,
-		Quests:      s.quests,
-	})
+	return s.store.save(s.currentState())
 }
 
 // setGenerationHeader reports the current generation. Callers must
@@ -413,16 +423,9 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Keep a backup of the state being replaced, so a wrong-file
-	// import can be undone by restoring the .bak file.
-	if s.dataFile != "" {
-		current := state{
-			Version:     stateVersion,
-			FameTotal:   s.fameTotal,
-			CurrentDate: s.currentDate,
-			Generation:  s.generation,
-			Quests:      s.quests,
-		}
-		if err := saveState(s.dataFile+".bak", current); err != nil {
+	// import can be undone (the .bak file, or the history table).
+	if s.store != nil {
+		if err := s.store.saveBackup(s.currentState()); err != nil {
 			log.Printf("バックアップの保存に失敗しました: %v", err)
 			writeError(w, http.StatusInternalServerError, "バックアップの保存に失敗しました")
 			return

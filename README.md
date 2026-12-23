@@ -59,7 +59,12 @@ npm run dev   # http://localhost:5173
 | GET | `/api/export` | 全データ（名声合計＋クエスト）のJSONダウンロード |
 | POST | `/api/import` | エクスポートしたJSONで全データを置き換え（上限約1MB） |
 
-データは JSON ファイルに保存される（デフォルト `data/quests.json`、環境変数 `FQT_DATA_FILE` で変更可）。ファイルが無ければ初期データで作成され、変更のたびに原子的に書き換えられる。壊れたファイルは上書きせず起動エラーになる。インポートはフォーマットバージョンと必須項目（`fameTotal` / `quests`）を検証し、欠けたファイルでは置き換えない。置き換え前の状態は `data/quests.json.bak` に退避される。インポートのたびに状態の世代（`X-State-Generation` ヘッダー）が進み、古い世代からの変更は 409 で拒否される。
+データの保存先は2通りある。
+
+- **Postgres**（環境変数 `FQT_DATABASE_URL` を設定した場合。Neon のプール用接続文字列を想定）: 状態JSONを `app_state` テーブルの jsonb 1行に保存する。スキーマは goose のマイグレーション（`internal/server/migrations/`）で起動時に適用され、クエリは sqlc（`sqlc.yaml`、`go tool sqlc generate` で再生成）で生成する。保存のたびに置き換え前の状態が `state_history` テーブルへ退避され（直近200件）、インポート前の状態も理由 `import` で残る。サーバーは状態をメモリに保持して書き戻すため、**インスタンスは1台だけ**で運用すること（Cloud Run では最大インスタンス数1）。
+- **JSONファイル**（デフォルト。`data/quests.json`、環境変数 `FQT_DATA_FILE` で変更可）: ファイルが無ければ初期データで作成され、変更のたびに原子的に書き換えられる。壊れたファイルは上書きせず起動エラーになる。置き換え前の状態は `data/quests.json.bak` に退避される。
+
+インポートはフォーマットバージョンと必須項目（`fameTotal` / `quests`）を検証し、欠けたファイルでは置き換えない。インポートのたびに状態の世代（`X-State-Generation` ヘッダー）が進み、古い世代からの変更は 409 で拒否される。
 
 PATCH・PUT（名声合計／ゲーム内日付）はボディ上限 4KB（末尾の空白も含めて判定）。サーバーに環境変数 `FQT_API_TOKEN` を設定すると、変更系リクエスト（PATCH、PUT `/api/fame`、PUT `/api/date`、POST `/api/import`）に `X-API-Token` ヘッダー（同値）が必須になり、なしでは 401 になる（未設定なら認証なし）。
 
@@ -80,6 +85,7 @@ go test -race ./...
 - [x] 納品カウンタと名声レベル計算
 - [x] JSONファイルへの永続化とエクスポート／インポート
 - [x] 期日アラート（ゲーム内日付の手入力＋残り日数の色分け・並び替え）
+- [x] 保存層のPostgres対応（sqlc＋goose、履歴テーブル）
 - [ ] Cloudflare Pages公開（v0.1）
 - [ ] 独自ドメイン＋Tunnel＋Access（v0.2）
 
