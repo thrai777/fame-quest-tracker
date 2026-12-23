@@ -238,10 +238,13 @@ func TestImportRejectsIncomplete(t *testing.T) {
 		{"null quests", `{"version":1,"fameTotal":100,"quests":null}`},
 		{"unrelated json", `{"foo":"bar"}`},
 		{"missing version", `{"fameTotal":100,"quests":[]}`},
-		{"wrong version", `{"version":2,"fameTotal":100,"quests":[]}`},
+		{"wrong version", `{"version":3,"fameTotal":100,"quests":[]}`},
 		{"unknown field", `{"version":1,"fameTotal":100,"quests":[],"extra":1}`},
 		{"id with slash", `{"version":1,"fameTotal":0,"quests":[{"id":"a/b","name":"A","points":10,"route":"カイ編","status":"completed"}]}`},
 		{"negative points", `{"version":1,"fameTotal":0,"quests":[{"id":"a","name":"A","points":-1,"route":"カイ編","status":"completed"}]}`},
+		{"invalid currentDate", `{"version":2,"fameTotal":100,"currentDate":"13/1","quests":[]}`},
+		{"null currentDate", `{"version":2,"fameTotal":100,"currentDate":null,"quests":[]}`},
+		{"invalid deadline", `{"version":2,"fameTotal":100,"quests":[{"id":"a","name":"A","points":10,"route":"カイ編","deadline":"9/31","status":"in_progress"}]}`},
 	}
 	for _, c := range cases {
 		rec := doRequest(t, s, http.MethodPost, "/api/import", c.body)
@@ -346,5 +349,125 @@ func TestExportIsCompact(t *testing.T) {
 	rec := doRequest(t, s, http.MethodGet, "/api/export", "")
 	if n := strings.Count(rec.Body.String(), "\n"); n != 1 {
 		t.Errorf("expected compact export (1 trailing newline), got %d newlines", n)
+	}
+}
+
+func getDate(t *testing.T, s *Server) string {
+	t.Helper()
+	rec := doRequest(t, s, http.MethodGet, "/api/date", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/date: expected 200, got %d", rec.Code)
+	}
+	var resp dateResponse
+	if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+		t.Fatalf("decode date: %v", err)
+	}
+	return resp.Date
+}
+
+func TestDateEndpoints(t *testing.T) {
+	s := New(domain.SeedQuests())
+	if got := getDate(t, s); got != domain.SeedCurrentDate {
+		t.Errorf("expected seed date %q, got %q", domain.SeedCurrentDate, got)
+	}
+
+	// 先行ゼロは正規化される
+	if rec := doRequest(t, s, http.MethodPut, "/api/date", `{"date":"08/05"}`); rec.Code != http.StatusOK {
+		t.Fatalf("PUT /api/date: expected 200, got %d", rec.Code)
+	}
+	if got := getDate(t, s); got != "8/5" {
+		t.Errorf("expected normalized date 8/5, got %q", got)
+	}
+
+	// 欠落・null・未知フィールド・不正な日付は 400 で、値は変わらない
+	for _, body := range []string{`{}`, `{"date":null}`, `{"date":"8/6","bogus":1}`, `{"date":"13/1"}`, `{"date":"8/31"}`, `{"date":"abc"}`} {
+		if rec := doRequest(t, s, http.MethodPut, "/api/date", body); rec.Code != http.StatusBadRequest {
+			t.Errorf("PUT /api/date %s: expected 400, got %d", body, rec.Code)
+		}
+	}
+	if got := getDate(t, s); got != "8/5" {
+		t.Errorf("date changed after rejected PUTs: %q", got)
+	}
+
+	// 空文字でクリアできる
+	if rec := doRequest(t, s, http.MethodPut, "/api/date", `{"date":""}`); rec.Code != http.StatusOK {
+		t.Fatalf("PUT /api/date clear: expected 200, got %d", rec.Code)
+	}
+	if got := getDate(t, s); got != "" {
+		t.Errorf("expected cleared date, got %q", got)
+	}
+}
+
+func TestImportCurrentDate(t *testing.T) {
+	s := New(domain.SeedQuests())
+
+	// version 1（currentDate なし）のインポートでは現在の日付を保つ
+	rec := doRequest(t, s, http.MethodPost, "/api/import", `{"version":1,"fameTotal":100,"quests":[]}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("v1 import: expected 200, got %d", rec.Code)
+	}
+	if got := getDate(t, s); got != domain.SeedCurrentDate {
+		t.Errorf("v1 import changed date: %q", got)
+	}
+
+	// version 2 の currentDate は反映される
+	rec = doRequest(t, s, http.MethodPost, "/api/import", `{"version":2,"fameTotal":100,"currentDate":"10/3","quests":[]}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("v2 import: expected 200, got %d", rec.Code)
+	}
+	if got := getDate(t, s); got != "10/3" {
+		t.Errorf("v2 import date = %q, want 10/3", got)
+	}
+
+	// 明示的な空文字はクリアとして扱う
+	rec = doRequest(t, s, http.MethodPost, "/api/import", `{"version":2,"fameTotal":100,"currentDate":"","quests":[]}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("v2 import clear: expected 200, got %d", rec.Code)
+	}
+	if got := getDate(t, s); got != "" {
+		t.Errorf("v2 import clear date = %q, want empty", got)
+	}
+}
+
+func TestLoadLegacyDeadline(t *testing.T) {
+	// 期日検証が入る前のデータファイル（自由形式の期日）でも
+	// 起動でき、期日はそのまま保持されること
+	path := filepath.Join(t.TempDir(), "quests.json")
+	legacy := `{"version":1,"fameTotal":100,"quests":[{"id":"a","name":"A","points":10,"route":"カイ編","deadline":"未定","status":"in_progress"}]}`
+	if err := os.WriteFile(path, []byte(legacy), 0o600); err != nil {
+		t.Fatalf("write legacy file: %v", err)
+	}
+	s, err := NewWithDataFile(path)
+	if err != nil {
+		t.Fatalf("NewWithDataFile with legacy deadline: %v", err)
+	}
+	rec := doRequest(t, s, http.MethodGet, "/api/quests", "")
+	var quests []domain.Quest
+	if err := json.NewDecoder(rec.Body).Decode(&quests); err != nil {
+		t.Fatalf("decode quests: %v", err)
+	}
+	if len(quests) != 1 || quests[0].Deadline != "未定" {
+		t.Errorf("legacy deadline not preserved: %+v", quests)
+	}
+	// 同じ内容のインポートは厳格に拒否される
+	rec = doRequest(t, s, http.MethodPost, "/api/import", legacy)
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("import legacy deadline: expected 400, got %d", rec.Code)
+	}
+}
+
+func TestPutRejectsTrailingData(t *testing.T) {
+	s := New(domain.SeedQuests())
+	for _, c := range []struct{ path, body string }{
+		{"/api/date", `{"date":"8/5"} garbage`},
+		{"/api/date", `{"date":"8/5"}{"date":"8/6"}`},
+		{"/api/fame", `{"total":100} garbage`},
+	} {
+		if rec := doRequest(t, s, http.MethodPut, c.path, c.body); rec.Code != http.StatusBadRequest {
+			t.Errorf("PUT %s %s: expected 400, got %d", c.path, c.body, rec.Code)
+		}
+	}
+	if got := getDate(t, s); got != domain.SeedCurrentDate {
+		t.Errorf("date changed after rejected PUTs: %q", got)
 	}
 }

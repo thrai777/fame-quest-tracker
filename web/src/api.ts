@@ -8,7 +8,9 @@ let stateGeneration: string | null = null
 
 function noteGeneration(res: Response): void {
   const gen = res.headers.get('X-State-Generation')
-  if (gen !== null) {
+  if (gen === null) return
+  // 世代は進む一方なので、遅れて届いた古い応答で巻き戻さない
+  if (stateGeneration === null || Number(gen) >= Number(stateGeneration)) {
     stateGeneration = gen
   }
 }
@@ -133,8 +135,44 @@ export async function updateFameTotal(
   noteGeneration(res)
 }
 
+export async function fetchCurrentDate(): Promise<string> {
+  const res = await fetch('/api/date')
+  if (!res.ok) {
+    throw new Error(`ゲーム内日付の取得に失敗しました (HTTP ${res.status})`)
+  }
+  noteGeneration(res)
+  const data = (await res.json()) as { date: string }
+  return data.date
+}
+
+// 名声合計と同じく、編集した時点の世代を送る。
+export async function updateCurrentDate(
+  date: string,
+  generation: string | null,
+): Promise<void> {
+  const headers = authHeaders()
+  if (generation !== null) {
+    headers['X-State-Generation'] = generation
+  } else {
+    delete headers['X-State-Generation']
+  }
+  const res = await fetch('/api/date', {
+    method: 'PUT',
+    headers,
+    body: JSON.stringify({ date }),
+  })
+  if (res.status === 409) {
+    throw new ConflictError()
+  }
+  if (!res.ok) {
+    throw new Error(`ゲーム内日付の保存に失敗しました (HTTP ${res.status})`)
+  }
+  noteGeneration(res)
+}
+
 export interface ImportedState {
   fameTotal: number
+  currentDate: string
   quests: Quest[]
 }
 

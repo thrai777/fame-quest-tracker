@@ -81,7 +81,8 @@ header h1 {
 
 .quest-meta {
   display: flex;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 6px 12px;
   margin-top: 6px;
   color: #444;
   font-size: 0.9rem;
@@ -196,4 +197,61 @@ header h1 {
 
 .error {
   color: #b00020;
+}
+
+.current-date {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  margin-top: 8px;
+  padding: 10px 12px;
+  border: 1px solid #ddd;
+  border-radius: 8px;
+  background: #fafafa;
+  font-size: 0.9rem;
+}
+
+.date-input {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.date-input input {
+  width: 70px;
+  padding: 4px 6px;
+  border: 1px solid #ccc;
+  border-radius: 6px;
+  font: inherit;
+}
+
+.date-input input[aria-invalid='true'] {
+  border-color: #b00020;
+}
+
+.date-hint {
+  color: #b00020;
+}
+
+.deadline-badge {
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid #ccc;
+  font-size: 0.8rem;
+  white-space: nowrap;
+}
+
+.deadline-warn {
+  background: #fff4d6;
+  border-color: #e0b84f;
+  color: #7a5a00;
+  font-weight: 700;
+}
+
+.deadline-overdue {
+  background: #fdeaea;
+  border-color: #f0a3a3;
+  color: #b00020;
+  font-weight: 700;
 }

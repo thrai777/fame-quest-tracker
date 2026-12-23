@@ -3,13 +3,16 @@ import './App.css'
 import {
   ConflictError,
   currentGeneration,
+  fetchCurrentDate,
   fetchFameTotal,
   fetchQuests,
   importState,
+  updateCurrentDate,
   updateFameTotal,
   updateQuestCollectedDelta,
   updateQuestStatus,
 } from './api'
+import { daysUntil, deadlineLabel, deadlineLevel, parseGameDate } from './date'
 import { fameProgress, pointsToLevel } from './fame'
 import type { Quest, QuestStatus } from './types'
 
@@ -80,6 +83,8 @@ function DeliveryProgress({
 interface QuestCardProps {
   quest: Quest
   updating: boolean
+  // 期日までの残り日数。期日なし・完了/失敗・現在日付未設定なら null
+  daysRemaining: number | null
   onStatusChange: (quest: Quest, status: QuestStatus) => void
   onDeliveryChange: (quest: Quest, delta: number) => void
 }
@@ -87,6 +92,7 @@ interface QuestCardProps {
 function QuestCard({
   quest,
   updating,
+  daysRemaining,
   onStatusChange,
   onDeliveryChange,
 }: QuestCardProps) {
@@ -112,6 +118,13 @@ function QuestCard({
         <span>{quest.points} pt</span>
         <span>{quest.route}</span>
         {quest.deadline && <span>期日: {quest.deadline}</span>}
+        {daysRemaining !== null && (
+          <span
+            className={`deadline-badge deadline-${deadlineLevel(daysRemaining)}`}
+          >
+            {deadlineLabel(daysRemaining)}
+          </span>
+        )}
       </div>
       {quest.note && <div className="quest-note">{quest.note}</div>}
       <DeliveryProgress
@@ -133,33 +146,68 @@ export default function App() {
   const [fameLoaded, setFameLoaded] = useState(false)
   const [fameDirty, setFameDirty] = useState(false)
   const [fameUnavailable, setFameUnavailable] = useState(false)
+  const [currentDate, setCurrentDate] = useState('')
+  const [dateLoaded, setDateLoaded] = useState(false)
+  const [dateDirty, setDateDirty] = useState(false)
+  const [dateUnavailable, setDateUnavailable] = useState(false)
+  // 日付の保存失敗はクエスト操作のエラー表示と分けて保持し、
+  // 次の編集か保存成功まで消さない
+  const [dateSaveError, setDateSaveError] = useState<string | null>(null)
   const [dataMessage, setDataMessage] = useState<string | null>(null)
   const importInputRef = useRef<HTMLInputElement>(null)
   const fameEditGenerationRef = useRef<string | null>(null)
+  const dateEditGenerationRef = useRef<string | null>(null)
+  // インポート・再取得のたびに進め、初期取得の古い応答を捨てる
+  const stateEpochRef = useRef(0)
+  // 保存リクエストの直列化用（古い値が後から届いて上書きしない）
+  const fameSaveChainRef = useRef<Promise<void>>(Promise.resolve())
+  const dateSaveChainRef = useRef<Promise<void>>(Promise.resolve())
 
   useEffect(() => {
     const controller = new AbortController()
+    // インポート・再取得が先に完了していたら、初期取得の古い
+    // 応答で画面を巻き戻さない
+    const epoch = stateEpochRef.current
+    const stale = () => stateEpochRef.current !== epoch
     fetchQuests(controller.signal)
       .then((data) => {
+        if (stale()) return
         setQuests(data)
         setLoading(false)
       })
       .catch((e: unknown) => {
         if (e instanceof DOMException && e.name === 'AbortError') return
+        if (stale()) return
         setError(e instanceof Error ? e.message : '不明なエラーが発生しました')
         setLoading(false)
       })
     fetchFameTotal()
       .then((total) => {
+        if (stale()) return
         setFameTotal(total)
         setFameLoaded(true)
         setFameUnavailable(false)
       })
       .catch(() => {
+        if (stale()) return
         // 取得できないまま編集を保存しないよう、入力を止めて知らせる
         setFameUnavailable(true)
         setUpdateError(
           '名声合計を取得できませんでした。ページを再読み込みしてください',
+        )
+      })
+    fetchCurrentDate()
+      .then((date) => {
+        if (stale()) return
+        setCurrentDate(date)
+        setDateLoaded(true)
+        setDateUnavailable(false)
+      })
+      .catch(() => {
+        if (stale()) return
+        setDateUnavailable(true)
+        setUpdateError(
+          'ゲーム内日付を取得できませんでした。ページを再読み込みしてください',
         )
       })
     return () => controller.abort()
@@ -167,12 +215,21 @@ export default function App() {
 
   // サーバーの最新状態を取り直す（世代競合時の復旧用）。
   const refreshFromServer = async () => {
-    const [data, total] = await Promise.all([fetchQuests(), fetchFameTotal()])
+    stateEpochRef.current += 1
+    const [data, total, date] = await Promise.all([
+      fetchQuests(),
+      fetchFameTotal(),
+      fetchCurrentDate(),
+    ])
     setQuests(data)
     setFameDirty(false)
     setFameTotal(total)
     setFameLoaded(true)
     setFameUnavailable(false)
+    setDateDirty(false)
+    setCurrentDate(date)
+    setDateLoaded(true)
+    setDateUnavailable(false)
   }
 
   const handleConflict = () => {
@@ -193,8 +250,12 @@ export default function App() {
     if (!fameLoaded || !fameDirty) return
     const timer = setTimeout(() => {
       setFameDirty(false)
-      updateFameTotal(fameTotal, fameEditGenerationRef.current).catch(
-        (e: unknown) => {
+      // 値と編集時の世代をここで固定し、前の保存が終わってから
+      // 送る（古い値が後から届いて新しい値を上書きしない）
+      const total = fameTotal
+      const generation = fameEditGenerationRef.current
+      fameSaveChainRef.current = fameSaveChainRef.current.then(() =>
+        updateFameTotal(total, generation).catch((e: unknown) => {
           if (e instanceof ConflictError) {
             handleConflict()
           } else {
@@ -202,7 +263,7 @@ export default function App() {
               e instanceof Error ? e.message : '名声合計の保存に失敗しました',
             )
           }
-        },
+        }),
       )
     }, 600)
     return () => clearTimeout(timer)
@@ -210,6 +271,35 @@ export default function App() {
     // fameTotal / fameDirty の変化で十分
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fameTotal, fameLoaded, fameDirty])
+
+  // ゲーム内日付も名声合計と同じく、編集したときだけ少し待って
+  // 保存する。不正な形式（入力途中など）は保存しない。
+  useEffect(() => {
+    if (!dateLoaded || !dateDirty) return
+    if (currentDate !== '' && parseGameDate(currentDate) === null) return
+    const timer = setTimeout(() => {
+      setDateDirty(false)
+      const date = currentDate
+      const generation = dateEditGenerationRef.current
+      dateSaveChainRef.current = dateSaveChainRef.current.then(() =>
+        updateCurrentDate(date, generation)
+          .then(() => setDateSaveError(null))
+          .catch((e: unknown) => {
+            if (e instanceof ConflictError) {
+              handleConflict()
+            } else {
+              setDateSaveError(
+                e instanceof Error
+                  ? e.message
+                  : 'ゲーム内日付の保存に失敗しました',
+              )
+            }
+          }),
+      )
+    }, 600)
+    return () => clearTimeout(timer)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentDate, dateLoaded, dateDirty])
 
   const applyUpdate = (quest: Quest, request: Promise<Quest>) => {
     setUpdatingIds((prev) => new Set(prev).add(quest.id))
@@ -259,10 +349,24 @@ export default function App() {
     setUpdateError(null)
     try {
       await importState(await file.text())
-      const [data, total] = await Promise.all([fetchQuests(), fetchFameTotal()])
+      stateEpochRef.current += 1
+      const [data, total, date] = await Promise.all([
+        fetchQuests(),
+        fetchFameTotal(),
+        fetchCurrentDate(),
+      ])
       setQuests(data)
+      setFameDirty(false)
       setFameTotal(total)
       setFameLoaded(true)
+      setFameUnavailable(false)
+      // 未保存の編集を持ち越さない（古い世代での不要な保存と
+      // 競合表示を防ぐ）
+      setDateDirty(false)
+      setCurrentDate(date)
+      setDateLoaded(true)
+      setDateUnavailable(false)
+      setDateSaveError(null)
       setDataMessage('インポートしました')
     } catch (e: unknown) {
       if (e instanceof ConflictError) {
@@ -277,6 +381,25 @@ export default function App() {
 
   const inProgress = quests.filter((q) => q.status === 'in_progress')
   const totalPoints = inProgress.reduce((sum, q) => sum + q.points, 0)
+
+  // 期日アラート: 未完了で期日のあるクエストは残り日数の少ない順に
+  // 先頭へ寄せ、それ以外は元の順序のまま後ろに置く。
+  const daysRemainingOf = (quest: Quest): number | null => {
+    if (!quest.deadline) return null
+    if (quest.status === 'completed' || quest.status === 'failed') return null
+    if (currentDate === '') return null
+    return daysUntil(currentDate, quest.deadline)
+  }
+  const sortedQuests = quests
+    .map((quest, index) => ({ quest, index, days: daysRemainingOf(quest) }))
+    .sort((a, b) => {
+      if (a.days !== null && b.days !== null) return a.days - b.days
+      if (a.days !== null) return -1
+      if (b.days !== null) return 1
+      return a.index - b.index
+    })
+
+  const dateInvalid = currentDate !== '' && parseGameDate(currentDate) === null
 
   const fame = fameProgress(fameTotal)
   const toLevel8 = pointsToLevel(fameTotal, 8)
@@ -320,6 +443,29 @@ export default function App() {
           )}
           {toLevel8 > 0 && <span>Lv8まであと {toLevel8} pt</span>}
         </div>
+        <div className="current-date">
+          <label className="date-input">
+            ゲーム内日付
+            <input
+              type="text"
+              inputMode="numeric"
+              placeholder="7/29"
+              value={currentDate}
+              disabled={dateUnavailable}
+              aria-invalid={dateInvalid}
+              onChange={(e) => {
+                dateEditGenerationRef.current = currentGeneration()
+                setDateSaveError(null)
+                setDateDirty(true)
+                setCurrentDate(e.target.value)
+              }}
+            />
+          </label>
+          {dateInvalid && (
+            <span className="date-hint">「月/日」の形式で入力してください</span>
+          )}
+          {dateSaveError && <span className="date-hint">{dateSaveError}</span>}
+        </div>
         <div className="data-controls">
           <a className="data-button" href="/api/export" download>
             エクスポート
@@ -357,11 +503,12 @@ export default function App() {
         {updateError && <p className="error">{updateError}</p>}
         {!loading && !error && (
           <ul className="quest-list">
-            {quests.map((q) => (
+            {sortedQuests.map(({ quest: q, days }) => (
               <QuestCard
                 key={q.id}
                 quest={q}
                 updating={updatingIds.has(q.id)}
+                daysRemaining={days}
                 onStatusChange={handleStatusChange}
                 onDeliveryChange={handleDeliveryChange}
               />
