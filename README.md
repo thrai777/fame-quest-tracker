@@ -66,9 +66,33 @@ npm run dev   # http://localhost:5173
 
 インポートはフォーマットバージョンと必須項目（`fameTotal` / `quests`）を検証し、欠けたファイルでは置き換えない。インポートのたびに状態の世代（`X-State-Generation` ヘッダー）が進み、古い世代からの変更は 409 で拒否される。
 
-PATCH・PUT（名声合計／ゲーム内日付）はボディ上限 4KB（末尾の空白も含めて判定）。サーバーに環境変数 `FQT_API_TOKEN` を設定すると、変更系リクエスト（PATCH、PUT `/api/fame`、PUT `/api/date`、POST `/api/import`）に `X-API-Token` ヘッダー（同値）が必須になり、なしでは 401 になる（未設定なら認証なし）。
+PATCH・PUT（名声合計／ゲーム内日付）はボディ上限 4KB（末尾の空白も含めて判定）。
 
-トークンはローカル開発専用。`web/.env.local` の `VITE_API_TOKEN` に同値を入れると、ローカルで動かすフロントから PATCH できる。ただし `VITE_API_TOKEN` はビルド後の JavaScript に埋め込まれるため、公開するフロントのビルドには絶対に設定しないこと。公開ビルドはトークンなし＝PATCH は 401 になるので、公開デモは閲覧のみになる。トークンなしで API を公開すると誰でも PATCH できてしまうので、公開運用する場合は Cloudflare Tunnel / Access などで API への到達自体を制限すること。
+## 認証（Googleログイン）
+
+公開運用では閲覧も含め全体をGoogleログインで守る（`/health` のみ除外）。許可するアカウントは1つだけ。
+
+| 環境変数 | 内容 |
+| --- | --- |
+| `FQT_GOOGLE_CLIENT_ID` | Google Cloud の OAuth クライアントID |
+| `FQT_GOOGLE_CLIENT_SECRET` | 同シークレット |
+| `FQT_ALLOWED_EMAIL` | ログインを許可するGoogleアカウントのメールアドレス |
+| `FQT_SESSION_SECRET` | セッションCookieの署名鍵（ランダムな長い文字列） |
+| `FQT_OAUTH_REDIRECT_URL` | 任意。未設定ならリクエストのホストから `https://<host>/auth/callback` を組み立てる |
+
+Google Cloud 側では OAuth クライアント（ウェブアプリケーション）を作り、承認済みリダイレクトURIに `https://<公開ホスト>/auth/callback` を登録する。ログイン後は30日有効な署名付きCookieでセッションを保持する。`/auth/logout` でログアウト。
+
+どれか1つでも設定されていれば全部必須で、不足すると起動エラー。公開構成（`FQT_DATABASE_URL` 設定時）で認証が未設定の場合も、うっかり無認証公開しないよう起動を拒否する。ローカル開発（ファイル保存・認証なし）は今までどおり。
+
+## デプロイ（Cloud Run + Neon）
+
+フロントエンドはDockerビルド時にGoバイナリへ同梱される（`go:embed`）ので、イメージ1つで完結する。
+
+```bash
+docker build -t fame-quest-tracker .
+```
+
+Cloud Run の想定設定: リージョン `asia-northeast1`、min-instances 0、**max-instances 1**、未認証アクセス許可（アプリ側のGoogleログインで守る）。環境変数は `FQT_DATABASE_URL`（Neonのプール用接続文字列）と上記の認証4点で、シークレット類は Secret Manager 経由が望ましい。
 
 ## テスト
 
@@ -86,8 +110,9 @@ go test -race ./...
 - [x] JSONファイルへの永続化とエクスポート／インポート
 - [x] 期日アラート（ゲーム内日付の手入力＋残り日数の色分け・並び替え）
 - [x] 保存層のPostgres対応（sqlc＋goose、履歴テーブル）
-- [ ] Cloudflare Pages公開（v0.1）
-- [ ] 独自ドメイン＋Tunnel＋Access（v0.2）
+- [x] デプロイ準備（フロント同梱＋Googleログイン＋Dockerfile）
+- [ ] Cloud Run + Neon へ公開（v0.1）
+- [ ] 独自ドメイン（v0.2）
 
 ## 依存関係の更新ルール
 

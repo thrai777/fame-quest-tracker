@@ -196,19 +196,6 @@ func TestImportValidation(t *testing.T) {
 	}
 }
 
-func TestImportRequiresTokenWhenSet(t *testing.T) {
-	s := New(domain.SeedQuests())
-	s.SetAPIToken("secret-token")
-	rec := doRequest(t, s, http.MethodPost, "/api/import", `{"version":1,"fameTotal":0,"quests":[]}`)
-	if rec.Code != http.StatusUnauthorized {
-		t.Errorf("import without token: expected 401, got %d", rec.Code)
-	}
-	rec = doRequest(t, s, http.MethodPut, "/api/fame", `{"total":1}`)
-	if rec.Code != http.StatusUnauthorized {
-		t.Errorf("PUT fame without token: expected 401, got %d", rec.Code)
-	}
-}
-
 func TestImportOversizedBody(t *testing.T) {
 	s := New(domain.SeedQuests())
 	// サイズ以外は有効な本文にして、上限そのものを検査する

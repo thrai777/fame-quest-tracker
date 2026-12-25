@@ -169,33 +169,6 @@ func TestUpdateQuestEmptyPatch(t *testing.T) {
 	}
 }
 
-func patchWithToken(t *testing.T, s *Server, id, body, token string) *httptest.ResponseRecorder {
-	t.Helper()
-	req := httptest.NewRequest(http.MethodPatch, "/api/quests/"+id, strings.NewReader(body))
-	if token != "" {
-		req.Header.Set("X-API-Token", token)
-	}
-	rec := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec, req)
-	return rec
-}
-
-func TestUpdateQuestRequiresTokenWhenSet(t *testing.T) {
-	s := New(domain.SeedQuests())
-	s.SetAPIToken("secret-token")
-	id := domain.SeedQuests()[0].ID
-
-	if rec := patchWithToken(t, s, id, `{"status":"completed"}`, ""); rec.Code != http.StatusUnauthorized {
-		t.Errorf("no token: expected 401, got %d", rec.Code)
-	}
-	if rec := patchWithToken(t, s, id, `{"status":"completed"}`, "wrong"); rec.Code != http.StatusUnauthorized {
-		t.Errorf("wrong token: expected 401, got %d", rec.Code)
-	}
-	if rec := patchWithToken(t, s, id, `{"status":"completed"}`, "secret-token"); rec.Code != http.StatusOK {
-		t.Errorf("correct token: expected 200, got %d", rec.Code)
-	}
-}
-
 func TestUpdateQuestCollectedDelta(t *testing.T) {
 	s := New(domain.SeedQuests()) // シードは 16/30
 	if got := patchCollected(t, s, `{"collectedDelta":1}`).Delivery.Collected; got != 17 {

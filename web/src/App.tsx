@@ -473,6 +473,17 @@ export default function App() {
           <button
             type="button"
             className="data-button"
+            onClick={() => {
+              void fetch('/auth/logout', { method: 'POST' }).then(() => {
+                window.location.href = '/auth/login'
+              })
+            }}
+          >
+            ログアウト
+          </button>
+          <button
+            type="button"
+            className="data-button"
             onClick={() => importInputRef.current?.click()}
           >
             インポート

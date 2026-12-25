@@ -3,7 +3,6 @@ package server
 
 import (
 	"bytes"
-	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"io"
@@ -40,9 +39,9 @@ type Server struct {
 	fameTotal    int
 	currentDate  string // in-game date "month/day", empty when unset
 	generation   int64
-	store        storage // nil means in-memory only
-	storeVersion int64   // version of the state as loaded from store
-	apiToken     string
+	store        storage     // nil means in-memory only
+	storeVersion int64       // version of the state as loaded from store
+	auth         *GoogleAuth // nil means no authentication (local dev)
 }
 
 // New creates an in-memory Server serving the given quests.
@@ -88,12 +87,11 @@ func (s *Server) currentState() state {
 	}
 }
 
-// SetAPIToken enables token authentication for mutating requests.
-// When a token is set, mutating requests must carry it in the
-// X-API-Token header. An empty token disables authentication,
+// SetGoogleAuth enables Google login for the whole app (pages
+// and API; /health stays open). Without it the app is open,
 // which is the default for local development.
-func (s *Server) SetAPIToken(token string) {
-	s.apiToken = token
+func (s *Server) SetGoogleAuth(auth *GoogleAuth) {
+	s.auth = auth
 }
 
 // Handler returns the HTTP routing table for the API.
@@ -108,6 +106,19 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/date", s.handlePutDate)
 	mux.HandleFunc("GET /api/export", s.handleExport)
 	mux.HandleFunc("POST /api/import", s.handleImport)
+	if s.auth != nil {
+		mux.HandleFunc("GET /auth/login", s.auth.handleLogin)
+		mux.HandleFunc("GET /auth/callback", s.auth.handleCallback)
+		mux.HandleFunc("POST /auth/logout", s.auth.handleLogout)
+		// Without this, GET falls through to the SPA fallback.
+		mux.HandleFunc("GET /auth/logout", func(w http.ResponseWriter, _ *http.Request) {
+			writeError(w, http.StatusMethodNotAllowed, "POSTでログアウトしてください")
+		})
+	}
+	mux.Handle("GET /", staticHandler())
+	if s.auth != nil {
+		return s.auth.middleware(mux)
+	}
 	return mux
 }
 
@@ -205,14 +216,6 @@ type updateQuestRequest struct {
 	CollectedDelta *int           `json:"collectedDelta"`
 }
 
-func (s *Server) authorized(r *http.Request) bool {
-	if s.apiToken == "" {
-		return true
-	}
-	got := r.Header.Get("X-API-Token")
-	return subtle.ConstantTimeCompare([]byte(got), []byte(s.apiToken)) == 1
-}
-
 // readBodyLimited reads the whole body, rejecting anything over
 // limit bytes. Reading first (one byte past the limit, so an
 // over-limit body is detected) instead of decoding straight from
@@ -246,10 +249,6 @@ func readBodyLimited(w http.ResponseWriter, r *http.Request, limit int64) ([]byt
 }
 
 func (s *Server) handleUpdateQuest(w http.ResponseWriter, r *http.Request) {
-	if !s.authorized(r) {
-		writeError(w, http.StatusUnauthorized, "認証が必要です")
-		return
-	}
 
 	body, ok := readBodyLimited(w, r, maxPatchBodyBytes)
 	if !ok {
@@ -320,10 +319,6 @@ func (s *Server) handleGetFame(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handlePutFame(w http.ResponseWriter, r *http.Request) {
-	if !s.authorized(r) {
-		writeError(w, http.StatusUnauthorized, "認証が必要です")
-		return
-	}
 	body, ok := readBodyLimited(w, r, maxPatchBodyBytes)
 	if !ok {
 		return
@@ -372,10 +367,6 @@ func (s *Server) handleGetDate(w http.ResponseWriter, r *http.Request) {
 // handlePutDate sets the current in-game date that deadline alerts
 // are measured against. An empty date clears it (alerts off).
 func (s *Server) handlePutDate(w http.ResponseWriter, r *http.Request) {
-	if !s.authorized(r) {
-		writeError(w, http.StatusUnauthorized, "認証が必要です")
-		return
-	}
 	body, ok := readBodyLimited(w, r, maxPatchBodyBytes)
 	if !ok {
 		return
@@ -439,10 +430,6 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
-	if !s.authorized(r) {
-		writeError(w, http.StatusUnauthorized, "認証が必要です")
-		return
-	}
 	body, ok := readBodyLimited(w, r, maxImportBodyBytes)
 	if !ok {
 		return
