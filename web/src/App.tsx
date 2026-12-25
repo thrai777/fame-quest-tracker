@@ -470,9 +470,17 @@ export default function App() {
           <a className="data-button" href="/api/export" download>
             エクスポート
           </a>
-          <a className="data-button" href="/auth/logout">
+          <button
+            type="button"
+            className="data-button"
+            onClick={() => {
+              void fetch('/auth/logout', { method: 'POST' }).then(() => {
+                window.location.href = '/auth/login'
+              })
+            }}
+          >
             ログアウト
-          </a>
+          </button>
           <button
             type="button"
             className="data-button"

@@ -176,6 +176,12 @@ func (a *GoogleAuth) handleCallback(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *GoogleAuth) handleLogout(w http.ResponseWriter, r *http.Request) {
+	// POST-only (registered as such) plus a fetch-metadata check,
+	// so other sites cannot force a logout (CSRF).
+	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" && site != "none" {
+		writeError(w, http.StatusForbidden, "不正なリクエストです")
+		return
+	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookieName,
 		Value:    "",

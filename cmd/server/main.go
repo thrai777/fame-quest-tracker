@@ -29,7 +29,8 @@ func main() {
 		RedirectURL:   os.Getenv("FQT_OAUTH_REDIRECT_URL"),
 	}
 	authConfigured := auth.ClientID != "" || auth.ClientSecret != "" ||
-		auth.AllowedEmail != "" || auth.SessionSecret != ""
+		auth.AllowedEmail != "" || auth.SessionSecret != "" ||
+		auth.RedirectURL != ""
 	if authConfigured {
 		if err := auth.Validate(); err != nil {
 			log.Fatalf("認証設定が不正です: %v", err)

@@ -109,7 +109,11 @@ func (s *Server) Handler() http.Handler {
 	if s.auth != nil {
 		mux.HandleFunc("GET /auth/login", s.auth.handleLogin)
 		mux.HandleFunc("GET /auth/callback", s.auth.handleCallback)
-		mux.HandleFunc("GET /auth/logout", s.auth.handleLogout)
+		mux.HandleFunc("POST /auth/logout", s.auth.handleLogout)
+		// Without this, GET falls through to the SPA fallback.
+		mux.HandleFunc("GET /auth/logout", func(w http.ResponseWriter, _ *http.Request) {
+			writeError(w, http.StatusMethodNotAllowed, "POSTでログアウトしてください")
+		})
 	}
 	mux.Handle("GET /", staticHandler())
 	if s.auth != nil {

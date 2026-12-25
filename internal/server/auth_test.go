@@ -182,3 +182,42 @@ func TestStaticFallback(t *testing.T) {
 		}
 	}
 }
+
+func TestLogoutRequiresSameOriginPost(t *testing.T) {
+	s := New(domain.SeedQuests())
+	s.SetGoogleAuth(testAuth())
+	handler := s.Handler()
+
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/auth/logout", nil))
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Errorf("GET logout: expected 405, got %d", rec.Code)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/auth/logout", nil)
+	req.Header.Set("Sec-Fetch-Site", "cross-site")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Errorf("cross-site POST logout: expected 403, got %d", rec.Code)
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/auth/logout", nil)
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusFound {
+		t.Errorf("same-origin POST logout: expected 302, got %d", rec.Code)
+	}
+}
+
+func TestStaticUnknownAPIAndAssetPaths404(t *testing.T) {
+	s := New(domain.SeedQuests())
+	for _, path := range []string{"/api/unknown", "/assets/missing.js"} {
+		rec := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("GET %s: expected 404, got %d", path, rec.Code)
+		}
+	}
+}

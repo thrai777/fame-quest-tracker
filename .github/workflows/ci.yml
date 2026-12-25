@@ -69,6 +69,11 @@ jobs:
             docker logs fqt
             exit 1
           fi
+          if ! docker logs fqt 2>&1 | grep -q "Googleログインの設定が必須"; then
+            echo "container exited for an unexpected reason:"
+            docker logs fqt
+            exit 1
+          fi
           docker rm fqt
       - name: Smoke test (local mode serves frontend and health)
         run: |

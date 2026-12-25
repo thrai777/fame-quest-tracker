@@ -28,6 +28,12 @@ func staticHandler() http.Handler {
 	files := http.FileServerFS(sub)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		clean := path.Clean("/" + r.URL.Path)
+		if !fileExists(sub, strings.TrimPrefix(clean, "/")) &&
+			(strings.HasPrefix(clean, "/api/") || strings.HasPrefix(clean, "/assets/")) {
+			// Unknown API/asset paths are real 404s, not SPA routes.
+			http.NotFound(w, r)
+			return
+		}
 		if clean == "/" || !fileExists(sub, strings.TrimPrefix(clean, "/")) {
 			w.Header().Set("Cache-Control", "no-cache")
 			r.URL.Path = "/"
