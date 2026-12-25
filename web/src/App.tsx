@@ -470,6 +470,9 @@ export default function App() {
           <a className="data-button" href="/api/export" download>
             エクスポート
           </a>
+          <a className="data-button" href="/auth/logout">
+            ログアウト
+          </a>
           <button
             type="button"
             className="data-button"

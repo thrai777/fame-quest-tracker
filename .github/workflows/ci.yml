@@ -51,3 +51,33 @@ jobs:
         run: npm run format:check
       - name: Build
         run: npm run build
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build image
+        run: docker build -t fame-quest-tracker .
+      - name: Smoke test (fail-closed without auth config)
+        run: |
+          docker run -d --name fqt -p 8080:8080 \
+            -e FQT_DATABASE_URL=postgres://invalid.invalid/db \
+            fame-quest-tracker
+          sleep 3
+          if docker ps --filter name=fqt --filter status=running | grep -q fqt; then
+            echo "container should have refused to start without auth config"
+            docker logs fqt
+            exit 1
+          fi
+          docker rm fqt
+      - name: Smoke test (local mode serves frontend and health)
+        run: |
+          docker run -d --name fqt -p 8080:8080 fame-quest-tracker
+          for i in $(seq 1 15); do
+            curl -fs localhost:8080/health && break
+            sleep 1
+          done
+          curl -fs localhost:8080/health
+          curl -fs localhost:8080/ | grep -q '<div id="root">'
+          curl -fs localhost:8080/api/quests > /dev/null
+          docker rm -f fqt

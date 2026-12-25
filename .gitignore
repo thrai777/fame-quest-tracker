@@ -12,3 +12,7 @@ web/dist/
 
 # Misc
 .DS_Store
+
+# Frontend build copied in at Docker build time (placeholder stays)
+internal/server/dist/*
+!internal/server/dist/index.html

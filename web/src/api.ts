@@ -24,6 +24,7 @@ export class ConflictError extends Error {
 
 export async function fetchQuests(signal?: AbortSignal): Promise<Quest[]> {
   const res = await fetch('/api/quests', { signal })
+  redirectToLoginIfUnauthorized(res)
   if (!res.ok) {
     throw new Error(`クエストの取得に失敗しました (HTTP ${res.status})`)
   }
@@ -37,23 +38,22 @@ export interface QuestPatch {
   collectedDelta?: number
 }
 
-// サーバー側で FQT_API_TOKEN が設定されている場合に合わせる
-// （ローカル開発専用: .env.local の VITE_API_TOKEN、未設定なら
-// ヘッダーは付けない。VITE_API_TOKEN はビルド後の JS に埋め込ま
-// れるため、公開ビルドには設定しないこと。公開ビルドは変更系
-// リクエストが 401 になり閲覧のみになる）。
+// 認証はGoogleログインのセッションCookie（同一オリジンなので
+// fetchに自動で付く）。セッション切れで401が返ったらログインへ。
 function authHeaders(): Record<string, string> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
-  }
-  const token = import.meta.env.VITE_API_TOKEN as string | undefined
-  if (token) {
-    headers['X-API-Token'] = token
   }
   if (stateGeneration !== null) {
     headers['X-State-Generation'] = stateGeneration
   }
   return headers
+}
+
+export function redirectToLoginIfUnauthorized(res: Response): void {
+  if (res.status === 401) {
+    window.location.href = '/auth/login'
+  }
 }
 
 async function patchQuest(id: string, patch: QuestPatch): Promise<Quest> {
@@ -62,6 +62,7 @@ async function patchQuest(id: string, patch: QuestPatch): Promise<Quest> {
     headers: authHeaders(),
     body: JSON.stringify(patch),
   })
+  redirectToLoginIfUnauthorized(res)
   if (res.status === 409) {
     throw new ConflictError()
   }
@@ -97,6 +98,7 @@ export function updateQuestCollectedDelta(
 
 export async function fetchFameTotal(): Promise<number> {
   const res = await fetch('/api/fame')
+  redirectToLoginIfUnauthorized(res)
   if (!res.ok) {
     throw new Error(`名声合計の取得に失敗しました (HTTP ${res.status})`)
   }
@@ -126,6 +128,7 @@ export async function updateFameTotal(
     headers,
     body: JSON.stringify({ total }),
   })
+  redirectToLoginIfUnauthorized(res)
   if (res.status === 409) {
     throw new ConflictError()
   }
@@ -137,6 +140,7 @@ export async function updateFameTotal(
 
 export async function fetchCurrentDate(): Promise<string> {
   const res = await fetch('/api/date')
+  redirectToLoginIfUnauthorized(res)
   if (!res.ok) {
     throw new Error(`ゲーム内日付の取得に失敗しました (HTTP ${res.status})`)
   }
@@ -161,6 +165,7 @@ export async function updateCurrentDate(
     headers,
     body: JSON.stringify({ date }),
   })
+  redirectToLoginIfUnauthorized(res)
   if (res.status === 409) {
     throw new ConflictError()
   }
@@ -184,6 +189,7 @@ export async function importState(jsonText: string): Promise<ImportedState> {
     headers: authHeaders(),
     body: jsonText,
   })
+  redirectToLoginIfUnauthorized(res)
   if (res.status === 409) {
     throw new ConflictError()
   }
