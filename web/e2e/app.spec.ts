@@ -1,0 +1,168 @@
+import { expect, test, type Page } from '@playwright/test'
+
+// サーバーの状態を共有し、シードデータ（クエスト2件・名声4870pt・
+// ゲーム内日付7/29）から始まる前提で、順番に実行する。
+test.describe.serial('主要フロー', () => {
+  const createdName = 'E2Eテストクエスト'
+
+  function questCard(page: Page, name: string) {
+    return page.locator('.quest-card', { hasText: name })
+  }
+
+  test('トップページにシードデータのクエスト一覧が表示される', async ({
+    page,
+  }) => {
+    await page.goto('/')
+
+    await expect(
+      page.getByRole('heading', { name: 'fame-quest-tracker' }),
+    ).toBeVisible()
+    await expect(questCard(page, '永遠の愛の花束')).toBeVisible()
+    await expect(questCard(page, 'サラミス迎賓館への野菜納入')).toBeVisible()
+    await expect(page.getByText('進行中 2 件 ・ 獲得予定 330 pt')).toBeVisible()
+
+    // 名声4870ptはLv6で、Lv7まであと930pt
+    await expect(page.getByLabel(/名声合計/)).toHaveValue('4870')
+    await expect(page.getByText('名声 Lv6')).toBeVisible()
+    await expect(page.getByText('Lv7まであと 930 pt')).toBeVisible()
+
+    // ゲーム内日付7/29から期日9/1までは32日
+    await expect(page.getByLabel(/ゲーム内日付/)).toHaveValue('7/29')
+    const badge = questCard(page, '永遠の愛の花束').locator('.deadline-badge')
+    await expect(badge).toHaveText('あと32日')
+    await expect(badge).toHaveClass(/deadline-ok/)
+  })
+
+  test('追加フォームからクエストを作成して一覧に反映される', async ({
+    page,
+  }) => {
+    await page.goto('/')
+
+    await page.getByLabel('名前', { exact: true }).fill(createdName)
+    await page.getByLabel('ポイント', { exact: true }).fill('150')
+    await page.getByLabel('ルート', { exact: true }).fill('カイ編')
+    await page.getByLabel('期日', { exact: true }).fill('8/5')
+    await page.getByLabel('メモ', { exact: true }).fill('E2Eで作成')
+    await page.getByLabel('納品クエスト').check()
+    await page.getByLabel('納品物', { exact: true }).fill('薬草')
+    await page.getByLabel('必要数', { exact: true }).fill('3')
+    await page.getByRole('button', { name: '追加', exact: true }).click()
+
+    const card = questCard(page, createdName)
+    await expect(card).toBeVisible()
+    await expect(card).toContainText('150 pt')
+    await expect(card).toContainText('期日: 8/5')
+    await expect(card).toContainText('薬草 0/3')
+    await expect(page.getByLabel(`${createdName}の状態`)).toHaveValue(
+      'not_accepted',
+    )
+    // 送信後はフォームが空に戻る
+    await expect(page.getByLabel('名前', { exact: true })).toHaveValue('')
+  })
+
+  test('クエストの状態を変更でき、再読み込み後も保持される', async ({
+    page,
+  }) => {
+    await page.goto('/')
+
+    const status = page.getByLabel(`${createdName}の状態`)
+    await status.selectOption('in_progress')
+    await expect(status).toHaveValue('in_progress')
+    await expect(page.getByText('進行中 3 件 ・ 獲得予定 480 pt')).toBeVisible()
+
+    await status.selectOption('completed')
+    await expect(status).toHaveValue('completed')
+    await expect(page.getByText('進行中 2 件 ・ 獲得予定 330 pt')).toBeVisible()
+
+    await page.reload()
+    await expect(page.getByLabel(`${createdName}の状態`)).toHaveValue(
+      'completed',
+    )
+  })
+
+  test('名声合計を入力するとレベル表示が変わり、保存される', async ({
+    page,
+  }) => {
+    await page.goto('/')
+
+    const saved = page.waitForResponse(
+      (res) =>
+        res.url().includes('/api/fame') && res.request().method() === 'PUT',
+    )
+    await page.getByLabel(/名声合計/).fill('5800')
+    await saved
+
+    await expect(page.getByText('名声 Lv7')).toBeVisible()
+    await expect(page.getByText('Lv8まであと 1000 pt').first()).toBeVisible()
+
+    await page.reload()
+    await expect(page.getByLabel(/名声合計/)).toHaveValue('5800')
+    await expect(page.getByText('名声 Lv7')).toBeVisible()
+  })
+
+  test('納品カウンタを増減できる', async ({ page }) => {
+    await page.goto('/')
+
+    const card = questCard(page, 'サラミス迎賓館への野菜納入')
+    await expect(card).toContainText('野菜 16/30')
+
+    await page
+      .getByRole('button', {
+        name: 'サラミス迎賓館への野菜納入：野菜を1つ増やす',
+      })
+      .click()
+    await expect(card).toContainText('野菜 17/30')
+    await expect(
+      page.getByRole('progressbar', {
+        name: 'サラミス迎賓館への野菜納入：野菜の納品進捗 17/30',
+      }),
+    ).toHaveAttribute('aria-valuenow', '57')
+
+    await page
+      .getByRole('button', {
+        name: 'サラミス迎賓館への野菜納入：野菜を1つ減らす',
+      })
+      .click()
+    await expect(card).toContainText('野菜 16/30')
+
+    // 追加したクエストの納品カウンタも動く
+    const created = questCard(page, createdName)
+    await page
+      .getByRole('button', { name: `${createdName}：薬草を1つ増やす` })
+      .click()
+    await expect(created).toContainText('薬草 1/3')
+  })
+
+  test('ゲーム内日付を変えると期日アラートの色分けが変わる', async ({
+    page,
+  }) => {
+    await page.goto('/')
+
+    const badge = questCard(page, '永遠の愛の花束').locator('.deadline-badge')
+    const dateInput = page.getByLabel(/ゲーム内日付/)
+
+    const setDate = async (date: string) => {
+      const saved = page.waitForResponse(
+        (res) =>
+          res.url().includes('/api/date') && res.request().method() === 'PUT',
+      )
+      await dateInput.fill(date)
+      await saved
+    }
+
+    // 期日9/1の前日は警告色
+    await setDate('8/30')
+    await expect(badge).toHaveText('あと1日')
+    await expect(badge).toHaveClass(/deadline-warn/)
+
+    // 期日を過ぎると期限切れ表示
+    await setDate('9/2')
+    await expect(badge).toHaveText('期限切れ（1日超過）')
+    await expect(badge).toHaveClass(/deadline-overdue/)
+
+    // 元の日付に戻すと通常表示
+    await setDate('7/29')
+    await expect(badge).toHaveText('あと32日')
+    await expect(badge).toHaveClass(/deadline-ok/)
+  })
+})
