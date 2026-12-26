@@ -1,0 +1,87 @@
+name: Dependabot auto-merge
+
+# Dependabot の PR だけを対象に、patch/minor のみ auto-merge を有効化する。
+# 実際のマージはブランチ保護の必須チェック（CI）が通った後に GitHub が行う。
+# 人間の PR にはこのワークフローは発火せず、従来どおり手動マージ。
+# major 更新は auto-merge を有効化しないため手動確認になる。
+#
+# 注意: auto-merge の有効化は GITHUB_TOKEN で行うため、マージで生じる
+# main への push では CI が起動しない（GitHub の再帰防止仕様）。
+# そのままだと Deploy（main の CI 成功で発火）が走らず更新が本番に
+# 届かないため、マージ完了を待って CI を workflow_dispatch で明示起動する
+# （workflow_dispatch は GITHUB_TOKEN でも起動できる例外）。
+# Renovate の platformAutomerge は GitHub App のトークンでマージされるため
+# push イベントで通常どおり CI が起動し、この手当ては不要。
+on: pull_request_target
+
+permissions: {}
+
+jobs:
+  automerge:
+    if: github.event.pull_request.user.login == 'dependabot[bot]' && github.repository == 'thrai777/fame-quest-tracker'
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    steps:
+      - name: Fetch Dependabot metadata
+        id: metadata
+        uses: dependabot/fetch-metadata@v3
+      # update-type は PR 内で最大の semver 変化。グループ PR に major が混ざれば major になる
+      - name: Enable auto-merge for patch/minor updates
+        if: steps.metadata.outputs.update-type == 'version-update:semver-patch' || steps.metadata.outputs.update-type == 'version-update:semver-minor'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+        run: gh pr merge --auto --merge "$PR_URL"
+      # マージ完了を待って main の CI を明示起動し、Deploy へつなげる。
+      # 必須チェックが失敗した場合は auto-merge されないため待たずに終了する
+      # （Dependabot が rebase 等で更新すればこのワークフローが再実行される）。
+      - name: Dispatch CI on main after auto-merge completes
+        if: steps.metadata.outputs.update-type == 'version-update:semver-patch' || steps.metadata.outputs.update-type == 'version-update:semver-minor'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          for i in $(seq 1 120); do
+            JSON=$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" \
+              --json state,statusCheckRollup)
+            STATE=$(printf '%s' "$JSON" | jq -r '.state')
+            case "$STATE" in
+              MERGED)
+                echo "PR merged; dispatching CI on main"
+                gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref main
+                exit 0
+                ;;
+              CLOSED)
+                echo "PR closed without merging; nothing to dispatch"
+                exit 0
+                ;;
+            esac
+            # 必須チェック（go/web/docker/e2e）が全て完了し、失敗があれば終了。
+            # 同名チェックの再実行で成功があれば失敗とはみなさない。
+            FAILED=$(printf '%s' "$JSON" | jq '
+              [.statusCheckRollup[] | select(.name == "go" or .name == "web"
+                 or .name == "docker" or .name == "e2e")] as $checks
+              | (["go", "web", "docker", "e2e"]
+                 | map(. as $name
+                     | [$checks[] | select(.name == $name)] as $runs
+                     | {done: ([$runs[] | select(.conclusion != null
+                                  and .conclusion != "")] | length > 0),
+                        failed: (([$runs[] | select(.conclusion == "FAILURE"
+                                    or .conclusion == "CANCELLED"
+                                    or .conclusion == "TIMED_OUT")] | length > 0)
+                                 and ([$runs[] | select(.conclusion == "SUCCESS")]
+                                      | length == 0))}))
+              | if (map(.done) | all) and (map(.failed) | any)
+                then 1 else 0 end')
+            if [ "$FAILED" = "1" ]; then
+              echo "required check failed; auto-merge will not happen"
+              exit 0
+            fi
+            sleep 30
+          done
+          echo "timed out waiting for auto-merge"
+          exit 1

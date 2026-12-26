@@ -3,6 +3,10 @@ name: CI
 on:
   push:
   pull_request:
+  # Dependabot 自動マージ（GITHUB_TOKEN によるマージ）では push イベントで
+  # ワークフローが起動しないため、dependabot-automerge ワークフローが
+  # マージ完了後に main に対して明示的に起動する。
+  workflow_dispatch:
 
 jobs:
   go:

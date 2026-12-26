@@ -1,4 +1,8 @@
 version: 2
+# 役割分担: Dependabot は Go モジュール / npm / GitHub Actions を担当する。
+# mise.toml のツールピンと Dockerfile のベースイメージは Renovate（renovate.json）が担当し、
+# ツールチェーンとしてまとめて上げる。二重 PR を避けるため対象を重ねない。
+# patch/minor の PR は dependabot-automerge ワークフローで CI 通過後に自動マージ、major は手動。
 updates:
   # Go モジュール
   - package-ecosystem: "gomod"
@@ -8,6 +12,11 @@ updates:
       day: "monday"
       time: "09:00"
       timezone: "Asia/Tokyo"
+    groups:
+      gomod-minor-patch:
+        update-types:
+          - "minor"
+          - "patch"
 
   # フロントエンドの npm パッケージ
   - package-ecosystem: "npm"
@@ -36,12 +45,3 @@ updates:
         update-types:
           - "minor"
           - "patch"
-
-  # Dockerfile のベースイメージ
-  - package-ecosystem: "docker"
-    directory: "/"
-    schedule:
-      interval: "weekly"
-      day: "monday"
-      time: "09:00"
-      timezone: "Asia/Tokyo"
