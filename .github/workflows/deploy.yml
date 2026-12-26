@@ -1,8 +1,12 @@
 name: Deploy
 
-# CI（go / web / docker / e2e）が main で成功したときだけデプロイする。
+# CI（go / web / docker / e2e）が、このリポジトリの main への push で
+# 成功したときだけデプロイする。PR（フォーク含む）のCI成功では発火しない。
 # 接続先（プロジェクト・リージョン・サービス名等）はリポジトリに書かず、
 # GitHub Actions の variables（vars.*）で渡す。
+# DB復元中など自動デプロイを止めたいときは variables の DEPLOY_PAUSED=true
+# （実行中のジョブに対しては Cloud Run サービスのアノテーション
+# deploy-paused=true も併用する。READMEの復元手順を参照）。
 on:
   workflow_run:
     workflows: [CI]
@@ -19,7 +23,13 @@ concurrency:
 
 jobs:
   deploy:
-    if: github.event.workflow_run.conclusion == 'success'
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.repository.full_name == github.repository &&
+      vars.DEPLOY_PAUSED != 'true'
     runs-on: ubuntu-latest
     steps:
       # 公開リポジトリではActionsの実行ログも公開されるため、
@@ -51,32 +61,74 @@ jobs:
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
 
+      # CI完了順が入れ替わると古いコミットが後からデプロイされ得るため、
+      # 対象SHAが現在のmainと一致するときだけ進める（新しいコミット側の
+      # デプロイが別途走る）。
+      - name: Verify target is current main
+        id: freshness
+        env:
+          TARGET_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          MAIN_SHA=$(git ls-remote "https://github.com/${{ github.repository }}.git" refs/heads/main | cut -f1)
+          if [ "$MAIN_SHA" = "$TARGET_SHA" ]; then
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "main has moved since CI ran; skipping stale deploy"
+            echo "deploy=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Authenticate to Google Cloud (Workload Identity Federation)
+        if: steps.freshness.outputs.deploy == 'true'
         uses: google-github-actions/auth@v3
         with:
           workload_identity_provider: ${{ vars.WIF_PROVIDER }}
           service_account: ${{ vars.DEPLOYER_SA }}
 
       - name: Set up Cloud SDK
+        if: steps.freshness.outputs.deploy == 'true'
         uses: google-github-actions/setup-gcloud@v3
 
       # サービスURLはvarsに無く、プロジェクト番号を含むため個別値の
       # マスクだけでは伏せられない。デプロイ出力にURLが出る前に、
       # 既存サービスから取得してマスクしておく（取得失敗時は素通し）。
-      - name: Mask service URL in logs
+      # あわせて、現在の配信リビジョン（ロールバック先）の記録と、
+      # 復元作業中を示す deploy-paused アノテーションの確認を行う。
+      - name: Capture current revision and check pause annotation
+        id: preflight
+        if: steps.freshness.outputs.deploy == 'true'
         run: |
-          URL=$(gcloud run services describe "${{ vars.CLOUD_RUN_SERVICE }}" \
+          JSON=$(gcloud run services describe "${{ vars.CLOUD_RUN_SERVICE }}" \
             --region "${{ vars.GCP_REGION }}" \
             --project "${{ vars.GCP_PROJECT_ID }}" \
-            --format='value(status.url)' 2>/dev/null || true)
+            --format=json)
+          URL=$(printf '%s' "$JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["status"].get("url",""))')
           if [ -n "$URL" ]; then
             echo "::add-mask::$URL"
             HOST="${URL#https://}"
             echo "::add-mask::$HOST"
             echo "::add-mask::${HOST%%.*}"
           fi
+          PREV=$(printf '%s' "$JSON" | python3 -c '
+          import json, sys
+          traffic = json.load(sys.stdin)["status"].get("traffic", [])
+          serving = [t for t in traffic if t.get("percent", 0) > 0]
+          serving.sort(key=lambda t: t["percent"], reverse=True)
+          print(serving[0]["revisionName"] if serving else "")
+          ')
+          if [ -n "$PREV" ]; then
+            echo "::add-mask::$PREV"
+            echo "PREV_REVISION=$PREV" >> "$GITHUB_ENV"
+          fi
+          PAUSED=$(printf '%s' "$JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["metadata"].get("annotations",{}).get("deploy-paused",""))')
+          if [ "$PAUSED" = "true" ]; then
+            echo "deploy-paused annotation is set; skipping deploy"
+            echo "deploy=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Build and push image
+        if: steps.freshness.outputs.deploy == 'true' && steps.preflight.outputs.deploy == 'true'
         env:
           IMAGE: ${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/${{ vars.AR_REPOSITORY }}/${{ vars.CLOUD_RUN_SERVICE }}:${{ github.event.workflow_run.head_sha }}
         run: |
@@ -84,7 +136,36 @@ jobs:
           docker build -t "$IMAGE" .
           docker push "$IMAGE"
 
-      - name: Deploy to Cloud Run
+      # ビルド中にmainが進んだ／復元作業が始まった場合に備え、
+      # デプロイ直前にもう一度鮮度と停止条件を確認する。
+      - name: Re-verify freshness and pause state before deploy
+        id: predeploy
+        if: steps.freshness.outputs.deploy == 'true' && steps.preflight.outputs.deploy == 'true'
+        env:
+          TARGET_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          MAIN_SHA=$(git ls-remote "https://github.com/${{ github.repository }}.git" refs/heads/main | cut -f1)
+          if [ "$MAIN_SHA" != "$TARGET_SHA" ]; then
+            echo "main has moved during build; skipping stale deploy"
+            echo "deploy=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          PAUSED=$(gcloud run services describe "${{ vars.CLOUD_RUN_SERVICE }}" \
+            --region "${{ vars.GCP_REGION }}" \
+            --project "${{ vars.GCP_PROJECT_ID }}" \
+            --format=json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["metadata"].get("annotations",{}).get("deploy-paused",""))' || true)
+          if [ "$PAUSED" = "true" ]; then
+            echo "deploy-paused annotation is set; skipping deploy"
+            echo "deploy=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "deploy=true" >> "$GITHUB_OUTPUT"
+
+      # まずトラフィックなしの候補リビジョンとして出し、候補URLで
+      # 今回のリビジョン自体の応答を確認してから切り替える。
+      # 候補の確認に失敗すれば配信は旧リビジョンのまま変わらない。
+      - name: Deploy candidate revision (no traffic)
+        if: steps.predeploy.outputs.deploy == 'true'
         env:
           IMAGE: ${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/${{ vars.AR_REPOSITORY }}/${{ vars.CLOUD_RUN_SERVICE }}:${{ github.event.workflow_run.head_sha }}
         run: |
@@ -95,17 +176,65 @@ jobs:
             --allow-unauthenticated \
             --min-instances 0 \
             --max-instances 1 \
+            --no-traffic \
+            --tag candidate \
             --quiet
+          JSON=$(gcloud run services describe "${{ vars.CLOUD_RUN_SERVICE }}" \
+            --region "${{ vars.GCP_REGION }}" \
+            --project "${{ vars.GCP_PROJECT_ID }}" \
+            --format=json)
+          NEW=$(printf '%s' "$JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["status"].get("latestCreatedRevisionName",""))')
+          CANDIDATE_URL=$(printf '%s' "$JSON" | python3 -c '
+          import json, sys
+          traffic = json.load(sys.stdin)["status"].get("traffic", [])
+          urls = [t["url"] for t in traffic if t.get("tag") == "candidate" and t.get("url")]
+          print(urls[0] if urls else "")
+          ')
+          if [ -z "$NEW" ] || [ -z "$CANDIDATE_URL" ]; then
+            echo "could not identify candidate revision"
+            exit 1
+          fi
+          echo "::add-mask::$NEW"
+          echo "::add-mask::$CANDIDATE_URL"
+          HOST="${CANDIDATE_URL#https://}"
+          echo "::add-mask::$HOST"
+          echo "::add-mask::${HOST%%.*}"
+          echo "NEW_REVISION=$NEW" >> "$GITHUB_ENV"
+          echo "CANDIDATE_URL=$CANDIDATE_URL" >> "$GITHUB_ENV"
 
-      - name: Health check
+      - name: Health check candidate revision
+        if: steps.predeploy.outputs.deploy == 'true'
+        run: |
+          for i in $(seq 1 15); do
+            if curl -fs "$CANDIDATE_URL/health" > /dev/null; then
+              echo "candidate health check OK"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "candidate health check failed"
+          exit 1
+
+      - name: Shift traffic to candidate revision
+        if: steps.predeploy.outputs.deploy == 'true'
+        run: |
+          gcloud run services update-traffic "${{ vars.CLOUD_RUN_SERVICE }}" \
+            --region "${{ vars.GCP_REGION }}" \
+            --project "${{ vars.GCP_PROJECT_ID }}" \
+            --to-revisions "$NEW_REVISION=100" \
+            --quiet
+          echo "TRAFFIC_SHIFTED=true" >> "$GITHUB_ENV"
+
+      - name: Health check service
+        if: steps.predeploy.outputs.deploy == 'true'
         run: |
           URL=$(gcloud run services describe "${{ vars.CLOUD_RUN_SERVICE }}" \
             --region "${{ vars.GCP_REGION }}" \
             --project "${{ vars.GCP_PROJECT_ID }}" \
             --format='value(status.url)')
+          echo "::add-mask::$URL"
           for i in $(seq 1 15); do
-            if curl -fs "$URL/health"; then
-              echo
+            if curl -fs "$URL/health" > /dev/null; then
               echo "health check OK"
               exit 0
             fi
@@ -113,3 +242,32 @@ jobs:
           done
           echo "health check failed"
           exit 1
+
+      - name: Remove candidate tag
+        if: steps.predeploy.outputs.deploy == 'true'
+        run: |
+          gcloud run services update-traffic "${{ vars.CLOUD_RUN_SERVICE }}" \
+            --region "${{ vars.GCP_REGION }}" \
+            --project "${{ vars.GCP_PROJECT_ID }}" \
+            --remove-tags candidate \
+            --quiet || true
+
+      # 切り替え後の確認に失敗したら前リビジョンへ配信を戻す。
+      # 候補確認の段階で失敗した場合は配信が変わっていないので、
+      # 候補タグの掃除だけ行う。
+      - name: Roll back on failure
+        if: failure() && steps.predeploy.outputs.deploy == 'true'
+        run: |
+          if [ "$TRAFFIC_SHIFTED" = "true" ] && [ -n "$PREV_REVISION" ]; then
+            echo "rolling back traffic to previous revision"
+            gcloud run services update-traffic "${{ vars.CLOUD_RUN_SERVICE }}" \
+              --region "${{ vars.GCP_REGION }}" \
+              --project "${{ vars.GCP_PROJECT_ID }}" \
+              --to-revisions "$PREV_REVISION=100" \
+              --quiet || true
+          fi
+          gcloud run services update-traffic "${{ vars.CLOUD_RUN_SERVICE }}" \
+            --region "${{ vars.GCP_REGION }}" \
+            --project "${{ vars.GCP_PROJECT_ID }}" \
+            --remove-tags candidate \
+            --quiet || true

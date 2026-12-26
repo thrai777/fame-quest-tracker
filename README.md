@@ -68,9 +68,11 @@ npm run dev   # http://localhost:5173
 
 バックアップから復元するときは、サーバーがメモリに保持している旧状態で上書きされないよう、次の順序で行う。
 
-1. 全サーバーを停止する（Cloud Run ならトラフィックを止めるか、インスタンスが残らないようにする。稼働中に保存先だけを書き換えても、サーバーはメモリ内の旧状態を返し続け、次の保存で復元内容を上書きする）
-2. 保存先を復元する（Postgres なら `app_state` の `state` を書き換え、`version` も進める。JSONファイルならファイルを置き換える）。あわせて、状態JSONの `generation` を復元前と違う値にしておくと、復元前に開いていた画面からの変更が 409 で弾かれる
-3. サーバーを起動し、一覧と名声合計が復元内容になっていることを確認する
+1. 自動デプロイを止める。GitHub Actionsのvariablesに `DEPLOY_PAUSED=true` を設定し（新規のデプロイジョブが起動しなくなる）、あわせてCloud Runサービスにアノテーション `deploy-paused=true` を付ける（`gcloud run services update <サービス名> --update-annotations deploy-paused=true`。既に実行中のデプロイジョブも、デプロイ直前の確認で止まる）。実行中のDeployワークフローが無いことも確認する
+2. 全サーバーを停止する（Cloud Run ならトラフィックを止めるか、インスタンスが残らないようにする。稼働中に保存先だけを書き換えても、サーバーはメモリ内の旧状態を返し続け、次の保存で復元内容を上書きする）
+3. 保存先を復元する（Postgres なら `app_state` の `state` を書き換え、`version` も進める。JSONファイルならファイルを置き換える）。あわせて、状態JSONの `generation` を復元前と違う値にしておくと、復元前に開いていた画面からの変更が 409 で弾かれる
+4. サーバーを起動し、一覧と名声合計が復元内容になっていることを確認する
+5. 自動デプロイを再開する（`DEPLOY_PAUSED` を削除し、アノテーションも `--remove-annotations deploy-paused` で外す）
 
 API応答には状態の世代 `X-State-Generation` ヘッダーが付く。変更系リクエスト（クエスト追加・PATCH・名声／日付PUT）でこのヘッダーを送ると、現在の世代と違う場合（全データの置き換え前に開いた画面からの操作）は 409 になる。Web UI は自動で送る。ヘッダーを付けない curl 等の呼び出しは従来どおり通る。
 
@@ -104,7 +106,7 @@ Cloud Run の想定設定: min-instances 0、**max-instances 1**、未認証ア�
 
 Neon の接続文字列は**プール用ではなく直接接続**（ホスト名に `-pooler` が付かない方）を使うこと。プール接続（PgBouncer のトランザクションモード）では pgx の prepared statement が衝突して起動に失敗する（`prepared statement name is already in use`）。`default_query_exec_mode=simple_protocol` で回避すると今度は jsonb カラムへの `[]byte` 投入が bytea リテラル化されて壊れるため、現状は直接接続が前提。接続プールは最大2本なので直接接続で問題ない。状態はメモリ保持＋保存時のみ書き込む作りなので、DBとの往復遅延の影響はほぼない。
 
-デプロイは自動化されている。`main` へのマージでCI（go / web / docker / e2e）が成功すると、GitHub Actions（`.github/workflows/deploy.yml`）がイメージをビルドしてArtifact Registryへpushし、Cloud Runへデプロイして `/health` を確認する。GCPへの認証はWorkload Identity Federation（鍵ファイルなし、このリポジトリの `main` ブランチからのみ許可）で、接続先（プロジェクト・リージョン・サービス名等）はリポジトリに書かずGitHub Actionsのvariablesで渡す。イメージタグはコミットSHAで、Artifact Registryの古いイメージは自動削除ポリシーで掃除される。ロールバックは、Cloud Runのトラフィックを前のリビジョンへ戻すか、問題のコミットをrevertして再マージする。
+デプロイは自動化されている。`main` へのマージ（push）でCI（go / web / docker / e2e）が成功すると、GitHub Actions（`.github/workflows/deploy.yml`）がイメージをビルドしてArtifact Registryへpushする。PRのCI成功ではデプロイされず、対象コミットが現在の `main` と一致しない場合（古いコミットの遅延実行）もスキップされる。Cloud Runへはまずトラフィックなしの候補リビジョンとして出し、候補URLで今回のリビジョンの `/health` を確認してからトラフィックを切り替える。確認に失敗した場合は切り替えを行わず、切り替え後の確認に失敗した場合は前のリビジョンへ自動で戻す。GCPへの認証はWorkload Identity Federation（鍵ファイルなし、このリポジトリの `main` ブランチからのみ許可）で、接続先（プロジェクト・リージョン・サービス名等）はリポジトリに書かずGitHub Actionsのvariablesで渡す。公開リポジトリのため実行ログも公開されるので、接続先を特定できる値はログでマスクしている。イメージタグはコミットSHAで、Artifact Registryの古いイメージは自動削除ポリシーで掃除される。手動ロールバックは、Cloud Runのトラフィックを前のリビジョンへ戻すか、問題のコミットをrevertして再マージする。自動デプロイを止めたいときはvariablesの `DEPLOY_PAUSED=true` とサービスのアノテーション `deploy-paused=true` を使う（復元手順を参照）。
 
 ## テスト
 
