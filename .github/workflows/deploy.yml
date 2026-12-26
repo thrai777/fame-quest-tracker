@@ -2,6 +2,10 @@ name: Deploy
 
 # CI（go / web / docker / e2e）が、このリポジトリの main への push で
 # 成功したときだけデプロイする。PR（フォーク含む）のCI成功では発火しない。
+# 例外として、Dependabot 自動マージ後に dependabot-automerge ワークフローが
+# workflow_dispatch で起動した main の CI 成功でも発火する
+# （workflow_dispatch は書き込み権限を持つ者しか起動できず、対象は
+# 現在の main のみ。鮮度チェックで古いコミットのデプロイも防ぐ）。
 # 接続先（プロジェクト・リージョン・サービス名等）はリポジトリに書かず、
 # GitHub Actions の variables（vars.*）で渡す。
 # DB復元中など自動デプロイを止めたいときは variables の DEPLOY_PAUSED=true
@@ -25,7 +29,8 @@ jobs:
   deploy:
     if: >-
       github.event.workflow_run.conclusion == 'success' &&
-      github.event.workflow_run.event == 'push' &&
+      (github.event.workflow_run.event == 'push' ||
+       github.event.workflow_run.event == 'workflow_dispatch') &&
       github.event.workflow_run.head_branch == 'main' &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
       github.event.workflow_run.repository.full_name == github.repository &&
