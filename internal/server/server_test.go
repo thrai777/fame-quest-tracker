@@ -333,6 +333,7 @@ func TestCreateQuestInvalid(t *testing.T) {
 		"delivery required zero": `{"name":"x","delivery":{"item":"野菜","required":0}}`,
 		"delivery collected":     `{"name":"x","delivery":{"item":"野菜","required":3,"collected":1}}`,
 		"not json":               `not json`,
+		"NUL in name":            "{\"name\":\"a\\u0000b\"}",
 	}
 	for name, body := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -345,21 +346,6 @@ func TestCreateQuestInvalid(t *testing.T) {
 				t.Errorf("invalid create must not add a quest")
 			}
 		})
-	}
-}
-
-func TestCreateQuestGenerationMismatch(t *testing.T) {
-	s := New(domain.SeedQuests())
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/api/quests",
-		strings.NewReader(`{"name":"新しい人助け"}`))
-	req.Header.Set(headerStateGeneration, "999")
-	s.Handler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusConflict {
-		t.Fatalf("expected 409, got %d: %s", rec.Code, rec.Body)
-	}
-	if len(s.quests) != len(domain.SeedQuests()) {
-		t.Errorf("generation-mismatched create must not add a quest")
 	}
 }
 

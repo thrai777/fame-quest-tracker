@@ -3,11 +3,9 @@ import './App.css'
 import {
   ConflictError,
   createQuest,
-  currentGeneration,
   fetchCurrentDate,
   fetchFameTotal,
   fetchQuests,
-  importState,
   updateCurrentDate,
   updateFameTotal,
   updateQuestCollectedDelta,
@@ -321,10 +319,7 @@ export default function App() {
   // 次の編集か保存成功まで消さない
   const [dateSaveError, setDateSaveError] = useState<string | null>(null)
   const [dataMessage, setDataMessage] = useState<string | null>(null)
-  const importInputRef = useRef<HTMLInputElement>(null)
-  const fameEditGenerationRef = useRef<string | null>(null)
-  const dateEditGenerationRef = useRef<string | null>(null)
-  // インポート・再取得のたびに進め、初期取得の古い応答を捨てる
+  // 再取得のたびに進め、初期取得の古い応答を捨てる
   const stateEpochRef = useRef(0)
   // 保存リクエストの直列化用（古い値が後から届いて上書きしない）
   const fameSaveChainRef = useRef<Promise<void>>(Promise.resolve())
@@ -332,8 +327,8 @@ export default function App() {
 
   useEffect(() => {
     const controller = new AbortController()
-    // インポート・再取得が先に完了していたら、初期取得の古い
-    // 応答で画面を巻き戻さない
+    // 再取得が先に完了していたら、初期取得の古い応答で画面を
+    // 巻き戻さない
     const epoch = stateEpochRef.current
     const stale = () => stateEpochRef.current !== epoch
     fetchQuests(controller.signal)
@@ -380,7 +375,7 @@ export default function App() {
     return () => controller.abort()
   }, [])
 
-  // サーバーの最新状態を取り直す（世代競合時の復旧用）。
+  // サーバーの最新状態を取り直す（競合時の復旧用）。
   const refreshFromServer = async () => {
     stateEpochRef.current += 1
     const [data, total, date] = await Promise.all([
@@ -410,19 +405,18 @@ export default function App() {
   }
 
   // 名声合計は本人が編集したときだけ、少し待ってから保存する
-  // （入力途中の連打対策）。読み込んだだけの値やインポート直後の
-  // 値は保存しないので、別タブの新しい値を上書きしたり、公開
-  // ビルドで毎回401になったりしない。
+  // （入力途中の連打対策）。読み込んだだけの値は保存しないので、
+  // 別タブの新しい値を上書きしたり、公開ビルドで毎回401に
+  // なったりしない。
   useEffect(() => {
     if (!fameLoaded || !fameDirty) return
     const timer = setTimeout(() => {
       setFameDirty(false)
-      // 値と編集時の世代をここで固定し、前の保存が終わってから
-      // 送る（古い値が後から届いて新しい値を上書きしない）
+      // 値をここで固定し、前の保存が終わってから送る（古い値が
+      // 後から届いて新しい値を上書きしない）
       const total = fameTotal
-      const generation = fameEditGenerationRef.current
       fameSaveChainRef.current = fameSaveChainRef.current.then(() =>
-        updateFameTotal(total, generation).catch((e: unknown) => {
+        updateFameTotal(total).catch((e: unknown) => {
           if (e instanceof ConflictError) {
             handleConflict()
           } else {
@@ -447,9 +441,8 @@ export default function App() {
     const timer = setTimeout(() => {
       setDateDirty(false)
       const date = currentDate
-      const generation = dateEditGenerationRef.current
       dateSaveChainRef.current = dateSaveChainRef.current.then(() =>
-        updateCurrentDate(date, generation)
+        updateCurrentDate(date)
           .then(() => setDateSaveError(null))
           .catch((e: unknown) => {
             if (e instanceof ConflictError) {
@@ -504,48 +497,6 @@ export default function App() {
     applyUpdate(quest, updateQuestCollectedDelta(quest.id, delta))
   }
 
-  const handleImportFile = async (file: File) => {
-    if (
-      !window.confirm(
-        '現在のデータをインポート内容で置き換えます。よろしいですか？',
-      )
-    ) {
-      return
-    }
-    setDataMessage(null)
-    setUpdateError(null)
-    try {
-      await importState(await file.text())
-      stateEpochRef.current += 1
-      const [data, total, date] = await Promise.all([
-        fetchQuests(),
-        fetchFameTotal(),
-        fetchCurrentDate(),
-      ])
-      setQuests(data)
-      setFameDirty(false)
-      setFameTotal(total)
-      setFameLoaded(true)
-      setFameUnavailable(false)
-      // 未保存の編集を持ち越さない（古い世代での不要な保存と
-      // 競合表示を防ぐ）
-      setDateDirty(false)
-      setCurrentDate(date)
-      setDateLoaded(true)
-      setDateUnavailable(false)
-      setDateSaveError(null)
-      setDataMessage('インポートしました')
-    } catch (e: unknown) {
-      if (e instanceof ConflictError) {
-        handleConflict()
-      } else {
-        setUpdateError(
-          e instanceof Error ? e.message : 'インポートに失敗しました',
-        )
-      }
-    }
-  }
-
   const inProgress = quests.filter((q) => q.status === 'in_progress')
   const totalPoints = inProgress.reduce((sum, q) => sum + q.points, 0)
 
@@ -593,7 +544,6 @@ export default function App() {
               value={fameTotal}
               disabled={fameUnavailable}
               onChange={(e) => {
-                fameEditGenerationRef.current = currentGeneration()
                 setFameDirty(true)
                 setFameTotal(Number(e.target.value) || 0)
               }}
@@ -621,7 +571,6 @@ export default function App() {
               disabled={dateUnavailable}
               aria-invalid={dateInvalid}
               onChange={(e) => {
-                dateEditGenerationRef.current = currentGeneration()
                 setDateSaveError(null)
                 setDateDirty(true)
                 setCurrentDate(e.target.value)
@@ -648,24 +597,6 @@ export default function App() {
           >
             ログアウト
           </button>
-          <button
-            type="button"
-            className="data-button"
-            onClick={() => importInputRef.current?.click()}
-          >
-            インポート
-          </button>
-          <input
-            ref={importInputRef}
-            type="file"
-            accept="application/json,.json"
-            hidden
-            onChange={(e) => {
-              const file = e.target.files?.[0]
-              e.target.value = ''
-              if (file) void handleImportFile(file)
-            }}
-          />
           {dataMessage && <span className="data-message">{dataMessage}</span>}
         </div>
       </header>

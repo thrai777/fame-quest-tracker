@@ -19,7 +19,6 @@ type fakeStorage struct {
 	version   int64
 	loaded    bool
 	saves     []state
-	replaces  []state
 	failSave  bool
 	conflict  bool
 	otherFame int // fame total another instance wrote, for conflicts
@@ -52,11 +51,6 @@ func (f *fakeStorage) save(st state, expected int64) (int64, error) {
 	return f.version, nil
 }
 
-func (f *fakeStorage) replace(st state, expected int64) (int64, error) {
-	f.replaces = append(f.replaces, st)
-	return f.save(st, expected)
-}
-
 func TestServerPersistsThroughStorage(t *testing.T) {
 	fake := &fakeStorage{}
 	s, err := newWithStorage(fake)
@@ -71,18 +65,6 @@ func TestServerPersistsThroughStorage(t *testing.T) {
 		t.Errorf("expected one save with fame 5000, got %+v", fake.saves)
 	}
 
-	// インポートは replace 経由で原子的に置き換える
-	rec := doRequest(t, s, http.MethodPost, "/api/import",
-		`{"version":2,"fameTotal":100,"currentDate":"8/1","quests":[]}`)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("import: expected 200, got %d", rec.Code)
-	}
-	if len(fake.replaces) != 1 || fake.replaces[0].FameTotal != 100 {
-		t.Errorf("expected one replace with fame 100, got %+v", fake.replaces)
-	}
-	if fake.st.FameTotal != 100 || fake.st.CurrentDate != "8/1" {
-		t.Errorf("imported state not saved: %+v", fake.st)
-	}
 }
 
 func TestServerRollsBackOnSaveFailure(t *testing.T) {
@@ -171,9 +153,9 @@ func TestPostgresStorage(t *testing.T) {
 	}
 
 	st.FameTotal = 7000
-	version, err = store.replace(st, version)
+	version, err = store.save(st, version)
 	if err != nil {
-		t.Fatalf("replace: %v", err)
+		t.Fatalf("second save: %v", err)
 	}
 
 	loaded, loadedVersion, err := store.load()
@@ -190,25 +172,16 @@ func TestPostgresStorage(t *testing.T) {
 		t.Fatalf("count history: %v", err)
 	}
 	// The 6000 save archives the seed; the failed stale save
-	// archives nothing; replace archives the 6000 state.
+	// archives nothing; the 7000 save archives the 6000 state.
 	if historyCount != 2 {
 		t.Errorf("history rows = %d, want 2", historyCount)
 	}
-	var importCount int
+	var saveCount int
 	if err := store.pool.QueryRow(ctx,
-		`SELECT count(*) FROM state_history WHERE reason = 'import'`).Scan(&importCount); err != nil {
-		t.Fatalf("count import history: %v", err)
+		`SELECT count(*) FROM state_history WHERE reason = 'save'`).Scan(&saveCount); err != nil {
+		t.Fatalf("count save history: %v", err)
 	}
-	if importCount != 1 {
-		t.Errorf("import history rows = %d, want 1", importCount)
-	}
-}
-
-func TestImportRejectsNULCharacter(t *testing.T) {
-	s := New(domain.SeedQuests())
-	body := "{\"version\":2,\"fameTotal\":100,\"quests\":[{\"id\":\"q1\",\"name\":\"a\\u0000b\",\"points\":10,\"status\":\"in_progress\"}]}"
-	rec := doRequest(t, s, http.MethodPost, "/api/import", body)
-	if rec.Code != http.StatusBadRequest {
-		t.Errorf("import with NUL in name: expected 400, got %d", rec.Code)
+	if saveCount != 2 {
+		t.Errorf("save history rows = %d, want 2", saveCount)
 	}
 }

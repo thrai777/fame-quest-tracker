@@ -20,15 +20,11 @@ type storage interface {
 	// version still equals expectedVersion. It returns the new
 	// version, or errVersionConflict.
 	save(st state, expectedVersion int64) (int64, error)
-	// replace is save for imports: the state being replaced is
-	// kept as a restore point in the same atomic step, so a
-	// failed import cannot consume older restore points.
-	replace(st state, expectedVersion int64) (int64, error)
 }
 
-// fileStorage stores the state in a JSON file, with the import
-// backup in a sibling .bak file. A single local process owns the
-// file, so the version is always 0 and never conflicts.
+// fileStorage stores the state in a JSON file. A single local
+// process owns the file, so the version is always 0 and never
+// conflicts.
 type fileStorage struct {
 	path string
 }
@@ -39,16 +35,5 @@ func (f fileStorage) load() (state, int64, error) {
 }
 
 func (f fileStorage) save(st state, _ int64) (int64, error) {
-	return 0, saveState(f.path, st)
-}
-
-func (f fileStorage) replace(st state, _ int64) (int64, error) {
-	current, err := loadState(f.path)
-	if err != nil {
-		return 0, err
-	}
-	if err := saveState(f.path+".bak", current); err != nil {
-		return 0, err
-	}
 	return 0, saveState(f.path, st)
 }
