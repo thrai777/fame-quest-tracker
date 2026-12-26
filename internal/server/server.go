@@ -3,33 +3,24 @@ package server
 
 import (
 	"bytes"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"log"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/thrai777/fame-quest-tracker/internal/domain"
 )
 
-// Body size caps. A status/count update is a tiny JSON document;
-// an import carries the whole state, so it gets a larger budget.
-// The import budget has headroom over 1MiB so that an export of a
-// state imported at just under 1MiB still re-imports after the
-// export adds fields the import lacked (version, generation,
-// currentDate).
-const (
-	maxPatchBodyBytes  = 4096
-	maxImportBodyBytes = 1<<20 + 64<<10
-)
-
-// headerStateGeneration carries the state generation (bumped on
-// every import). Mutating requests may send it back; a mismatch
-// means the client is looking at replaced data and gets a 409
-// instead of writing into the new state.
-const headerStateGeneration = "X-State-Generation"
+// maxPatchBodyBytes caps mutation request bodies. A quest
+// creation or a status/count update is a tiny JSON document.
+const maxPatchBodyBytes = 4096
 
 // Server serves the API. State is kept in memory and, when storage
 // is configured, persisted through it on every change.
@@ -39,9 +30,15 @@ type Server struct {
 	fameTotal    int
 	currentDate  string // in-game date "month/day", empty when unset
 	generation   int64
-	store        storage     // nil means in-memory only
-	storeVersion int64       // version of the state as loaded from store
-	auth         *GoogleAuth // nil means no authentication (local dev)
+	store        storage // nil means in-memory only
+	storeVersion int64   // version of the state as loaded from store
+	// needsResync is set when a save failed and reloading from
+	// storage failed too: memory may hold a change that was
+	// reported as failed (or miss one whose commit actually
+	// landed), so nothing is served or mutated until a reload
+	// succeeds. See ensureSyncedLocked.
+	needsResync bool
+	auth        *GoogleAuth // nil means no authentication (local dev)
 }
 
 // New creates an in-memory Server serving the given quests.
@@ -99,13 +96,13 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", s.handleHealth)
 	mux.HandleFunc("GET /api/quests", s.handleListQuests)
+	mux.HandleFunc("POST /api/quests", s.handleCreateQuest)
 	mux.HandleFunc("PATCH /api/quests/{id}", s.handleUpdateQuest)
 	mux.HandleFunc("GET /api/fame", s.handleGetFame)
 	mux.HandleFunc("PUT /api/fame", s.handlePutFame)
 	mux.HandleFunc("GET /api/date", s.handleGetDate)
 	mux.HandleFunc("PUT /api/date", s.handlePutDate)
 	mux.HandleFunc("GET /api/export", s.handleExport)
-	mux.HandleFunc("POST /api/import", s.handleImport)
 	if s.auth != nil {
 		mux.HandleFunc("GET /auth/login", s.auth.handleLogin)
 		mux.HandleFunc("GET /auth/callback", s.auth.handleCallback)
@@ -131,40 +128,134 @@ func (s *Server) Handler() http.Handler {
 // but its response was lost) means storage may already hold the
 // new state. Either way, storage is the truth and memory must
 // match it; callers must not roll fields back themselves.
+//
+// If the resync load fails too, memory may diverge from storage
+// in either direction, so needsResync is set and every later
+// request first retries the reload (ensureSyncedLocked) instead
+// of serving or building on the possibly-phantom state. Without
+// this, a change reported as failed would silently persist with
+// the next successful save after storage recovers.
 func (s *Server) saveLocked() error {
-	return s.persistLocked(false)
-}
-
-// replaceLocked is saveLocked for imports: the replaced state is
-// kept as a restore point in the same atomic step.
-func (s *Server) replaceLocked() error {
-	return s.persistLocked(true)
-}
-
-func (s *Server) persistLocked(replace bool) error {
 	if s.store == nil {
 		return nil
 	}
-	write := s.store.save
-	if replace {
-		write = s.store.replace
-	}
-	version, err := write(s.currentState(), s.storeVersion)
+	version, err := s.store.save(s.currentState(), s.storeVersion)
 	if err == nil {
 		s.storeVersion = version
 		return nil
 	}
 	if st, version, lerr := s.store.load(); lerr == nil {
-		s.quests, s.fameTotal = st.Quests, st.FameTotal
-		s.currentDate, s.generation = st.CurrentDate, st.Generation
-		s.storeVersion = version
+		s.adoptLoadedLocked(st, version)
 	} else {
+		s.needsResync = true
 		log.Printf("保存失敗後の再同期にも失敗しました: %v", lerr)
 	}
 	return err
 }
 
-// writeSaveError answers a failed persistLocked: 409 when another
+// adoptLoadedLocked replaces the in-memory state with the state
+// just loaded from storage. Callers must hold s.mu.
+func (s *Server) adoptLoadedLocked(st state, version int64) {
+	s.quests, s.fameTotal = st.Quests, st.FameTotal
+	s.currentDate, s.generation = st.CurrentDate, st.Generation
+	s.storeVersion = version
+	s.needsResync = false
+}
+
+// ensureSyncedLocked reloads from storage when a previous save
+// left memory possibly diverged (needsResync). Callers must hold
+// s.mu and must not serve or mutate state when it returns an
+// error; the flag stays set so the next request retries.
+func (s *Server) ensureSyncedLocked() error {
+	if !s.needsResync || s.store == nil {
+		return nil
+	}
+	st, version, err := s.store.load()
+	if err != nil {
+		return err
+	}
+	s.adoptLoadedLocked(st, version)
+	return nil
+}
+
+// lockForMutation locks s.mu for a mutating handler, resyncing
+// first when needed. It returns false (with a 500 already
+// written) when storage is still unreachable: applying the change
+// on top of possibly-phantom state could persist a change that
+// was earlier reported as failed.
+func (s *Server) lockForMutation(w http.ResponseWriter) bool {
+	s.mu.Lock()
+	if err := s.ensureSyncedLocked(); err != nil {
+		s.mu.Unlock()
+		log.Printf("ストレージとの再同期に失敗しました: %v", err)
+		writeError(w, http.StatusInternalServerError,
+			"ストレージと同期できませんでした。しばらくしてから再試行してください")
+		return false
+	}
+	return true
+}
+
+// lockForRead locks s.mu for a read handler and returns the
+// unlock function. Normally a read lock; when a resync is pending
+// it takes the write lock and reloads first, so a change that was
+// reported as failed is never served as if it had succeeded. It
+// returns ok=false (with a 500 already written) when storage is
+// still unreachable.
+func (s *Server) lockForRead(w http.ResponseWriter) (unlock func(), ok bool) {
+	s.mu.RLock()
+	if !s.needsResync {
+		return s.mu.RUnlock, true
+	}
+	s.mu.RUnlock()
+	if !s.lockForMutation(w) {
+		return nil, false
+	}
+	return s.mu.Unlock, true
+}
+
+// generationHeader carries the state generation (see state in
+// persist.go): responses report the current value, and clients
+// echo it back on mutations. The generation only changes when
+// the whole state is replaced outside this version's API — an
+// import by an older version still serving during a rollout, or
+// a manual restore — so a mutation carrying an older generation
+// comes from a screen loaded before the replacement and must not
+// be applied to the replaced state by quest id alone.
+const generationHeader = "X-State-Generation"
+
+// setGenerationHeader reports the current generation. Callers
+// must hold s.mu (read or write).
+func (s *Server) setGenerationHeader(w http.ResponseWriter) {
+	w.Header().Set(generationHeader, strconv.FormatInt(s.generation, 10))
+}
+
+// checkGenerationLocked rejects a mutation whose generation
+// header does not match the current generation: 400 for a
+// malformed header, 409 for a stale one (the client reloads).
+// A missing header is accepted so plain curl calls keep working;
+// the web UI (including the pre-import-removal version, which
+// already sent this header) always sends it. Callers must hold
+// s.mu for writing, after any pending resync, so the comparison
+// is against the generation actually in memory.
+func (s *Server) checkGenerationLocked(w http.ResponseWriter, r *http.Request) bool {
+	header := r.Header.Get(generationHeader)
+	if header == "" {
+		return true
+	}
+	gen, err := strconv.ParseInt(header, 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, generationHeader+" が不正です")
+		return false
+	}
+	if gen != s.generation {
+		s.setGenerationHeader(w)
+		writeError(w, http.StatusConflict, "データが置き換えられています。再読み込みしてください")
+		return false
+	}
+	return true
+}
+
+// writeSaveError answers a failed saveLocked: 409 when another
 // instance wrote first (the client should reload), else 500.
 func writeSaveError(w http.ResponseWriter, err error) {
 	if errors.Is(err, errVersionConflict) {
@@ -175,33 +266,220 @@ func writeSaveError(w http.ResponseWriter, err error) {
 	writeError(w, http.StatusInternalServerError, "データの保存に失敗しました")
 }
 
-// setGenerationHeader reports the current generation. Callers must
-// hold s.mu (read or write).
-func (s *Server) setGenerationHeader(w http.ResponseWriter) {
-	w.Header().Set(headerStateGeneration, strconv.FormatInt(s.generation, 10))
-}
-
-// generationMatches reports whether the request's generation header
-// (when sent) matches the current generation. Callers must hold s.mu.
-func (s *Server) generationMatches(r *http.Request) bool {
-	got := r.Header.Get(headerStateGeneration)
-	if got == "" {
-		return true
-	}
-	n, err := strconv.ParseInt(got, 10, 64)
-	return err == nil && n == s.generation
-}
-
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
 func (s *Server) handleListQuests(w http.ResponseWriter, r *http.Request) {
-	s.mu.RLock()
+	unlock, ok := s.lockForRead(w)
+	if !ok {
+		return
+	}
 	quests := cloneQuests(s.quests)
 	s.setGenerationHeader(w)
-	s.mu.RUnlock()
+	unlock()
 	writeJSON(w, http.StatusOK, quests)
+}
+
+// createQuestRequest is the body of POST /api/quests. Pointer
+// fields distinguish a missing or null value from a present zero
+// value: name is required, the rest default to zero/empty. The id
+// and status are assigned by the server (a fresh quest starts as
+// not_accepted), and a delivery starts at collected 0, so none of
+// them are accepted from the client. IdempotencyKey is optional:
+// when present, the quest id is derived from it (see
+// idempotentQuestID) so retrying a creation whose result was
+// unknown returns the already-created quest instead of adding a
+// duplicate under a fresh id.
+type createQuestRequest struct {
+	Name           *string `json:"name"`
+	Points         *int    `json:"points"`
+	Route          *string `json:"route"`
+	Deadline       *string `json:"deadline"`
+	Note           *string `json:"note"`
+	IdempotencyKey *string `json:"idempotencyKey"`
+	Delivery       *struct {
+		Item     *string `json:"item"`
+		Required *int    `json:"required"`
+	} `json:"delivery"`
+}
+
+// maxIdempotencyKeyLength bounds the client-generated key (the
+// web UI sends a UUID). The character set matches quest ids.
+const maxIdempotencyKeyLength = 128
+
+// idempotentQuestID derives the quest id for an idempotency key:
+// "q-" plus the first 16 hex digits of the key's SHA-256. Deriving
+// the id (instead of storing key -> id mappings in the state
+// document) keeps the persisted format unchanged, so older
+// versions sharing the storage during a rollout can still read
+// it. A retry finds the quest by this id; a different key
+// colliding on 64 bits is practically impossible, and the content
+// comparison on the retry path turns even that into a 409 rather
+// than a silent wrong result.
+func idempotentQuestID(key string) string {
+	sum := sha256.Sum256([]byte("fame-quest-tracker:create:" + key))
+	return "q-" + hex.EncodeToString(sum[:8])
+}
+
+// sameCreateContent reports whether an existing quest matches a
+// creation request's content. Status and the collected count are
+// ignored: both may legitimately have moved on since the original
+// creation whose response was lost.
+func sameCreateContent(existing, requested domain.Quest) bool {
+	if existing.Name != requested.Name || existing.Points != requested.Points ||
+		existing.Route != requested.Route || existing.Deadline != requested.Deadline ||
+		existing.Note != requested.Note {
+		return false
+	}
+	if (existing.Delivery == nil) != (requested.Delivery == nil) {
+		return false
+	}
+	if existing.Delivery != nil &&
+		(existing.Delivery.Item != requested.Delivery.Item ||
+			existing.Delivery.Required != requested.Delivery.Required) {
+		return false
+	}
+	return true
+}
+
+// newQuestID returns a random quest id ("q-" plus 16 hex digits)
+// that satisfies questIDPattern. Callers check it against the
+// existing ids; 64 random bits make a collision practically
+// impossible, but the check keeps the invariant exact.
+func newQuestID() (string, error) {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return "q-" + hex.EncodeToString(b[:]), nil
+}
+
+func (s *Server) handleCreateQuest(w http.ResponseWriter, r *http.Request) {
+	body, ok := readBodyLimited(w, r, maxPatchBodyBytes)
+	if !ok {
+		return
+	}
+	var req createQuestRequest
+	if err := decodeStrictJSON(body, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "リクエストボディが不正です")
+		return
+	}
+	if req.Name == nil || *req.Name == "" {
+		writeError(w, http.StatusBadRequest, "name が必要です")
+		return
+	}
+	quest := domain.Quest{
+		Name:   *req.Name,
+		Status: domain.StatusNotAccepted,
+	}
+	if req.Points != nil {
+		if *req.Points < 0 {
+			writeError(w, http.StatusBadRequest, "points が不正です")
+			return
+		}
+		quest.Points = *req.Points
+	}
+	if req.Route != nil {
+		quest.Route = *req.Route
+	}
+	if req.Note != nil {
+		quest.Note = *req.Note
+	}
+	if req.Deadline != nil && *req.Deadline != "" {
+		d, valid := domain.ParseGameDate(*req.Deadline)
+		if !valid {
+			writeError(w, http.StatusBadRequest, "deadline が不正です（例: 9/1）")
+			return
+		}
+		quest.Deadline = d.String()
+	}
+	if req.Delivery != nil {
+		if req.Delivery.Item == nil || *req.Delivery.Item == "" ||
+			req.Delivery.Required == nil || *req.Delivery.Required < 1 {
+			writeError(w, http.StatusBadRequest, "delivery が不正です")
+			return
+		}
+		quest.Delivery = &domain.Delivery{
+			Item:     *req.Delivery.Item,
+			Required: *req.Delivery.Required,
+		}
+	}
+	// Postgres jsonb cannot store NUL characters; reject them
+	// here (400) instead of failing the save (500).
+	for _, field := range []string{quest.Name, quest.Route, quest.Note} {
+		if strings.ContainsRune(field, '\x00') {
+			writeError(w, http.StatusBadRequest, "制御文字 (NUL) は使えません")
+			return
+		}
+	}
+	if quest.Delivery != nil && strings.ContainsRune(quest.Delivery.Item, '\x00') {
+		writeError(w, http.StatusBadRequest, "制御文字 (NUL) は使えません")
+		return
+	}
+	if req.IdempotencyKey != nil &&
+		(len(*req.IdempotencyKey) > maxIdempotencyKeyLength ||
+			!questIDPattern.MatchString(*req.IdempotencyKey)) {
+		writeError(w, http.StatusBadRequest, "idempotencyKey が不正です")
+		return
+	}
+
+	if !s.lockForMutation(w) {
+		return
+	}
+	defer s.mu.Unlock()
+	if !s.checkGenerationLocked(w, r) {
+		return
+	}
+	if req.IdempotencyKey != nil {
+		quest.ID = idempotentQuestID(*req.IdempotencyKey)
+		for _, existing := range s.quests {
+			if existing.ID != quest.ID {
+				continue
+			}
+			// A retry of a creation whose result was unknown
+			// (lost response, ambiguous commit): return the
+			// quest that is already there instead of adding a
+			// duplicate. The same key with different content is
+			// a client bug, not a retry.
+			s.setGenerationHeader(w)
+			if sameCreateContent(existing, quest) {
+				writeJSON(w, http.StatusOK, existing)
+			} else {
+				writeError(w, http.StatusConflict,
+					"同じ idempotencyKey で異なる内容が登録されています")
+			}
+			return
+		}
+	} else {
+		for {
+			id, err := newQuestID()
+			if err != nil {
+				log.Printf("クエストidの生成に失敗しました: %v", err)
+				writeError(w, http.StatusInternalServerError, "クエストの作成に失敗しました")
+				return
+			}
+			taken := false
+			for _, q := range s.quests {
+				if q.ID == id {
+					taken = true
+					break
+				}
+			}
+			if !taken {
+				quest.ID = id
+				break
+			}
+		}
+	}
+	s.quests = append(s.quests, quest)
+	if err := s.saveLocked(); err != nil {
+		s.setGenerationHeader(w)
+		writeSaveError(w, err)
+		return
+	}
+	s.setGenerationHeader(w)
+	writeJSON(w, http.StatusCreated, quest)
 }
 
 // updateQuestRequest is the body of PATCH /api/quests/{id}.
@@ -273,10 +551,11 @@ func (s *Server) handleUpdateQuest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	id := r.PathValue("id")
-	s.mu.Lock()
+	if !s.lockForMutation(w) {
+		return
+	}
 	defer s.mu.Unlock()
-	if !s.generationMatches(r) {
-		writeError(w, http.StatusConflict, "データが更新されています。再読み込みしてください")
+	if !s.checkGenerationLocked(w, r) {
 		return
 	}
 	for i := range s.quests {
@@ -296,6 +575,7 @@ func (s *Server) handleUpdateQuest(w http.ResponseWriter, r *http.Request) {
 			s.quests[i].Status = *req.Status
 		}
 		if err := s.saveLocked(); err != nil {
+			s.setGenerationHeader(w)
 			writeSaveError(w, err)
 			return
 		}
@@ -303,6 +583,7 @@ func (s *Server) handleUpdateQuest(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, s.quests[i])
 		return
 	}
+	s.setGenerationHeader(w)
 	writeError(w, http.StatusNotFound, "クエストが見つかりません")
 }
 
@@ -311,10 +592,13 @@ type fameResponse struct {
 }
 
 func (s *Server) handleGetFame(w http.ResponseWriter, r *http.Request) {
-	s.mu.RLock()
+	unlock, ok := s.lockForRead(w)
+	if !ok {
+		return
+	}
 	total := s.fameTotal
 	s.setGenerationHeader(w)
-	s.mu.RUnlock()
+	unlock()
 	writeJSON(w, http.StatusOK, fameResponse{Total: total})
 }
 
@@ -337,14 +621,16 @@ func (s *Server) handlePutFame(w http.ResponseWriter, r *http.Request) {
 		total = 0
 	}
 
-	s.mu.Lock()
+	if !s.lockForMutation(w) {
+		return
+	}
 	defer s.mu.Unlock()
-	if !s.generationMatches(r) {
-		writeError(w, http.StatusConflict, "データが更新されています。再読み込みしてください")
+	if !s.checkGenerationLocked(w, r) {
 		return
 	}
 	s.fameTotal = total
 	if err := s.saveLocked(); err != nil {
+		s.setGenerationHeader(w)
 		writeSaveError(w, err)
 		return
 	}
@@ -357,10 +643,13 @@ type dateResponse struct {
 }
 
 func (s *Server) handleGetDate(w http.ResponseWriter, r *http.Request) {
-	s.mu.RLock()
+	unlock, ok := s.lockForRead(w)
+	if !ok {
+		return
+	}
 	date := s.currentDate
 	s.setGenerationHeader(w)
-	s.mu.RUnlock()
+	unlock()
 	writeJSON(w, http.StatusOK, dateResponse{Date: date})
 }
 
@@ -390,14 +679,16 @@ func (s *Server) handlePutDate(w http.ResponseWriter, r *http.Request) {
 		date = d.String()
 	}
 
-	s.mu.Lock()
+	if !s.lockForMutation(w) {
+		return
+	}
 	defer s.mu.Unlock()
-	if !s.generationMatches(r) {
-		writeError(w, http.StatusConflict, "データが更新されています。再読み込みしてください")
+	if !s.checkGenerationLocked(w, r) {
 		return
 	}
 	s.currentDate = date
 	if err := s.saveLocked(); err != nil {
+		s.setGenerationHeader(w)
 		writeSaveError(w, err)
 		return
 	}
@@ -406,19 +697,16 @@ func (s *Server) handlePutDate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
-	s.mu.RLock()
-	st := state{
-		Version:     stateVersion,
-		FameTotal:   s.fameTotal,
-		CurrentDate: s.currentDate,
-		Generation:  s.generation,
-		Quests:      cloneQuests(s.quests),
+	unlock, ok := s.lockForRead(w)
+	if !ok {
+		return
 	}
+	st := s.currentState()
+	st.Quests = cloneQuests(s.quests)
 	s.setGenerationHeader(w)
-	s.mu.RUnlock()
+	unlock()
 
-	// Compact JSON, so an exported file always fits the import
-	// size limit that the same state was accepted under.
+	// Compact JSON keeps the backup file small.
 	data, err := json.Marshal(st)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "エクスポートに失敗しました")
@@ -427,47 +715,6 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="fame-quest-tracker.json"`)
 	_, _ = w.Write(append(data, '\n'))
-}
-
-func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
-	body, ok := readBodyLimited(w, r, maxImportBodyBytes)
-	if !ok {
-		return
-	}
-	st, err := decodeState(body, true)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "インポートデータが不正です: "+err.Error())
-		return
-	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if !s.generationMatches(r) {
-		writeError(w, http.StatusConflict, "データが更新されています。再読み込みしてください")
-		return
-	}
-	s.quests, s.fameTotal = st.Quests, st.FameTotal
-	// A version 1 import carries no currentDate; keep the current
-	// one rather than clearing the alert baseline.
-	if st.currentDateSet {
-		s.currentDate = st.CurrentDate
-	}
-	s.generation++
-	// replaceLocked keeps the replaced state as a restore point
-	// in the same atomic step (the .bak file, or the history
-	// table), so a failed import consumes nothing.
-	if err := s.replaceLocked(); err != nil {
-		writeSaveError(w, err)
-		return
-	}
-	s.setGenerationHeader(w)
-	writeJSON(w, http.StatusOK, state{
-		Version:     stateVersion,
-		FameTotal:   s.fameTotal,
-		CurrentDate: s.currentDate,
-		Generation:  s.generation,
-		Quests:      cloneQuests(s.quests),
-	})
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

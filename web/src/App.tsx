@@ -2,11 +2,10 @@ import { useEffect, useRef, useState } from 'react'
 import './App.css'
 import {
   ConflictError,
-  currentGeneration,
+  createQuest,
   fetchCurrentDate,
   fetchFameTotal,
   fetchQuests,
-  importState,
   updateCurrentDate,
   updateFameTotal,
   updateQuestCollectedDelta,
@@ -136,6 +135,219 @@ function QuestCard({
   )
 }
 
+interface QuestFormProps {
+  onCreate: (quest: Quest) => void
+  onConflict: () => void
+}
+
+// クエスト追加フォーム。名前だけ必須で、納品はチェックしたときだけ
+// 品目と必要数を送る。作成できたら入力を空に戻す。
+function QuestForm({ onCreate, onConflict }: QuestFormProps) {
+  const [name, setName] = useState('')
+  const [points, setPoints] = useState('')
+  const [route, setRoute] = useState('')
+  const [deadline, setDeadline] = useState('')
+  const [note, setNote] = useState('')
+  const [withDelivery, setWithDelivery] = useState(false)
+  const [deliveryItem, setDeliveryItem] = useState('')
+  const [deliveryRequired, setDeliveryRequired] = useState('')
+  const [submitting, setSubmitting] = useState(false)
+  const [formError, setFormError] = useState<string | null>(null)
+  // 結果不明のまま失敗した送信を、同じ内容で再送するときに
+  // 同じ冪等キーを使うための控え。内容が変われば新しいキーにする
+  const pendingKeyRef = useRef<{ key: string; payload: string } | null>(null)
+  // 成功時のリセット判定で「送信中に納品欄が編集されたか」を
+  // 見るため、最新の入力を控えておく
+  const latestDeliveryRef = useRef({
+    withDelivery,
+    deliveryItem,
+    deliveryRequired,
+  })
+  useEffect(() => {
+    latestDeliveryRef.current = { withDelivery, deliveryItem, deliveryRequired }
+  })
+
+  const deadlineInvalid = deadline !== '' && parseGameDate(deadline) === null
+  const canSubmit =
+    name.trim() !== '' &&
+    !deadlineInvalid &&
+    (!withDelivery ||
+      (deliveryItem.trim() !== '' && Number(deliveryRequired) >= 1)) &&
+    !submitting
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!canSubmit) return
+    // 成功時のリセットで送信中の編集を消さないよう、送信開始
+    // 時点の入力を控えておく
+    const submitted = {
+      name,
+      points,
+      route,
+      deadline,
+      note,
+      withDelivery,
+      deliveryItem,
+      deliveryRequired,
+    }
+    const payload = {
+      name: name.trim(),
+      points: Number(points) || 0,
+      route: route.trim(),
+      ...(deadline !== '' ? { deadline } : {}),
+      ...(note.trim() !== '' ? { note: note.trim() } : {}),
+      ...(withDelivery
+        ? {
+            delivery: {
+              item: deliveryItem.trim(),
+              required: Number(deliveryRequired),
+            },
+          }
+        : {}),
+    }
+    // 同じ内容の再送では同じ冪等キーを使い、サーバー側で
+    // 重複作成にならないようにする
+    const payloadJson = JSON.stringify(payload)
+    if (pendingKeyRef.current?.payload !== payloadJson) {
+      pendingKeyRef.current = { key: crypto.randomUUID(), payload: payloadJson }
+    }
+    setSubmitting(true)
+    setFormError(null)
+    try {
+      const created = await createQuest({
+        ...payload,
+        idempotencyKey: pendingKeyRef.current.key,
+      })
+      pendingKeyRef.current = null
+      onCreate(created)
+      // 送信開始時から変わっていない欄だけ空に戻す（送信中に
+      // 入力した次のクエストの内容は残す）
+      setName((v) => (v === submitted.name ? '' : v))
+      setPoints((v) => (v === submitted.points ? '' : v))
+      setRoute((v) => (v === submitted.route ? '' : v))
+      setDeadline((v) => (v === submitted.deadline ? '' : v))
+      setNote((v) => (v === submitted.note ? '' : v))
+      // 納品物・必要数が送信中に編集されていたら、トグルを
+      // 切って編集欄を隠さない
+      const latest = latestDeliveryRef.current
+      const deliveryUnchanged =
+        latest.withDelivery === submitted.withDelivery &&
+        latest.deliveryItem === submitted.deliveryItem &&
+        latest.deliveryRequired === submitted.deliveryRequired
+      setWithDelivery((v) =>
+        deliveryUnchanged && v === submitted.withDelivery ? false : v,
+      )
+      setDeliveryItem((v) => (v === submitted.deliveryItem ? '' : v))
+      setDeliveryRequired((v) => (v === submitted.deliveryRequired ? '' : v))
+    } catch (err: unknown) {
+      if (err instanceof ConflictError) {
+        onConflict()
+        setFormError('データが更新されていたため再読み込みしました')
+      } else {
+        setFormError(
+          err instanceof Error ? err.message : 'クエストの作成に失敗しました',
+        )
+      }
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  return (
+    <form className="quest-form" onSubmit={(e) => void handleSubmit(e)}>
+      <h2>クエストを追加</h2>
+      <div className="quest-form-fields">
+        <label>
+          名前
+          <input
+            type="text"
+            value={name}
+            required
+            placeholder="永遠の愛の花束"
+            onChange={(e) => setName(e.target.value)}
+          />
+        </label>
+        <label>
+          ポイント
+          <input
+            type="number"
+            min={0}
+            value={points}
+            placeholder="130"
+            onChange={(e) => setPoints(e.target.value)}
+          />
+        </label>
+        <label>
+          ルート
+          <input
+            type="text"
+            value={route}
+            placeholder="カイ編"
+            onChange={(e) => setRoute(e.target.value)}
+          />
+        </label>
+        <label>
+          期日
+          <input
+            type="text"
+            inputMode="numeric"
+            value={deadline}
+            placeholder="9/1"
+            aria-invalid={deadlineInvalid}
+            onChange={(e) => setDeadline(e.target.value)}
+          />
+        </label>
+        <label>
+          メモ
+          <input
+            type="text"
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+          />
+        </label>
+        <label className="quest-form-delivery-toggle">
+          <input
+            type="checkbox"
+            checked={withDelivery}
+            onChange={(e) => setWithDelivery(e.target.checked)}
+          />
+          納品クエスト
+        </label>
+        {withDelivery && (
+          <>
+            <label>
+              納品物
+              <input
+                type="text"
+                value={deliveryItem}
+                placeholder="野菜"
+                onChange={(e) => setDeliveryItem(e.target.value)}
+              />
+            </label>
+            <label>
+              必要数
+              <input
+                type="number"
+                min={1}
+                value={deliveryRequired}
+                placeholder="30"
+                onChange={(e) => setDeliveryRequired(e.target.value)}
+              />
+            </label>
+          </>
+        )}
+      </div>
+      {deadlineInvalid && (
+        <p className="date-hint">期日は「月/日」の形式で入力してください</p>
+      )}
+      {formError && <p className="error">{formError}</p>}
+      <button type="submit" className="data-button" disabled={!canSubmit}>
+        {submitting ? '追加中…' : '追加'}
+      </button>
+    </form>
+  )
+}
+
 export default function App() {
   const [quests, setQuests] = useState<Quest[]>([])
   const [loading, setLoading] = useState(true)
@@ -154,19 +366,26 @@ export default function App() {
   // 次の編集か保存成功まで消さない
   const [dateSaveError, setDateSaveError] = useState<string | null>(null)
   const [dataMessage, setDataMessage] = useState<string | null>(null)
-  const importInputRef = useRef<HTMLInputElement>(null)
-  const fameEditGenerationRef = useRef<string | null>(null)
-  const dateEditGenerationRef = useRef<string | null>(null)
-  // インポート・再取得のたびに進め、初期取得の古い応答を捨てる
+  // 再取得のたびに進め、初期取得の古い応答を捨てる
   const stateEpochRef = useRef(0)
   // 保存リクエストの直列化用（古い値が後から届いて上書きしない）
   const fameSaveChainRef = useRef<Promise<void>>(Promise.resolve())
   const dateSaveChainRef = useRef<Promise<void>>(Promise.resolve())
+  // 競合（409）で再取得が始まったら進める。チェーンに積まれた
+  // 未送信の保存は、再取得前の古い入力なので送らずに捨てる
+  const fameSaveEpochRef = useRef(0)
+  const dateSaveEpochRef = useRef(0)
+  // 再取得の順序付け用。最後に始まった再取得だけを画面に反映する
+  const refreshSeqRef = useRef(0)
+  // 再取得の最中に作成が成功したら、そのクエストを再取得結果へ
+  // 合流させるための控え（再取得のスナップショットが作成前でも
+  // 画面から消えないように）
+  const pendingCreateCollectorsRef = useRef<Set<Quest[]>>(new Set())
 
   useEffect(() => {
     const controller = new AbortController()
-    // インポート・再取得が先に完了していたら、初期取得の古い
-    // 応答で画面を巻き戻さない
+    // 再取得が先に完了していたら、初期取得の古い応答で画面を
+    // 巻き戻さない
     const epoch = stateEpochRef.current
     const stale = () => stateEpochRef.current !== epoch
     fetchQuests(controller.signal)
@@ -213,26 +432,48 @@ export default function App() {
     return () => controller.abort()
   }, [])
 
-  // サーバーの最新状態を取り直す（世代競合時の復旧用）。
+  // サーバーの最新状態を取り直す（競合時の復旧用）。
   const refreshFromServer = async () => {
     stateEpochRef.current += 1
-    const [data, total, date] = await Promise.all([
-      fetchQuests(),
-      fetchFameTotal(),
-      fetchCurrentDate(),
-    ])
-    setQuests(data)
-    setFameDirty(false)
-    setFameTotal(total)
-    setFameLoaded(true)
-    setFameUnavailable(false)
-    setDateDirty(false)
-    setCurrentDate(date)
-    setDateLoaded(true)
-    setDateUnavailable(false)
+    const seq = ++refreshSeqRef.current
+    const createdDuringRefresh: Quest[] = []
+    pendingCreateCollectorsRef.current.add(createdDuringRefresh)
+    try {
+      const [data, total, date] = await Promise.all([
+        fetchQuests(),
+        fetchFameTotal(),
+        fetchCurrentDate(),
+      ])
+      // 後から始まった再取得があるなら、そちらに任せて捨てる
+      if (seq !== refreshSeqRef.current) return
+      // 再取得中に作成できたクエストは、スナップショットに
+      // 入っていなくても画面に残す（入っていれば重複させない）
+      const knownIds = new Set(data.map((q) => q.id))
+      setQuests([
+        ...data,
+        ...createdDuringRefresh.filter((q) => !knownIds.has(q.id)),
+      ])
+      setFameDirty(false)
+      setFameTotal(total)
+      setFameLoaded(true)
+      setFameUnavailable(false)
+      setDateDirty(false)
+      setCurrentDate(date)
+      setDateLoaded(true)
+      setDateUnavailable(false)
+      // 再取得の最中に積まれた保存も、再取得前の入力なので捨てる
+      fameSaveEpochRef.current += 1
+      dateSaveEpochRef.current += 1
+    } finally {
+      pendingCreateCollectorsRef.current.delete(createdDuringRefresh)
+    }
   }
 
   const handleConflict = () => {
+    // チェーンに積まれた未送信の名声・日付保存は、競合前の
+    // 古い入力。再取得した値を上書きしないよう破棄する
+    fameSaveEpochRef.current += 1
+    dateSaveEpochRef.current += 1
     refreshFromServer()
       .then(() =>
         setDataMessage('データが更新されていたため再読み込みしました'),
@@ -243,19 +484,21 @@ export default function App() {
   }
 
   // 名声合計は本人が編集したときだけ、少し待ってから保存する
-  // （入力途中の連打対策）。読み込んだだけの値やインポート直後の
-  // 値は保存しないので、別タブの新しい値を上書きしたり、公開
-  // ビルドで毎回401になったりしない。
+  // （入力途中の連打対策）。読み込んだだけの値は保存しないので、
+  // 別タブの新しい値を上書きしたり、公開ビルドで毎回401に
+  // なったりしない。
   useEffect(() => {
     if (!fameLoaded || !fameDirty) return
     const timer = setTimeout(() => {
       setFameDirty(false)
-      // 値と編集時の世代をここで固定し、前の保存が終わってから
-      // 送る（古い値が後から届いて新しい値を上書きしない）
+      // 値をここで固定し、前の保存が終わってから送る（古い値が
+      // 後から届いて新しい値を上書きしない）
       const total = fameTotal
-      const generation = fameEditGenerationRef.current
-      fameSaveChainRef.current = fameSaveChainRef.current.then(() =>
-        updateFameTotal(total, generation).catch((e: unknown) => {
+      const epoch = fameSaveEpochRef.current
+      fameSaveChainRef.current = fameSaveChainRef.current.then(() => {
+        // 競合で再取得が始まっていたら、この古い入力は送らない
+        if (fameSaveEpochRef.current !== epoch) return
+        return updateFameTotal(total).catch((e: unknown) => {
           if (e instanceof ConflictError) {
             handleConflict()
           } else {
@@ -263,8 +506,8 @@ export default function App() {
               e instanceof Error ? e.message : '名声合計の保存に失敗しました',
             )
           }
-        }),
-      )
+        })
+      })
     }, 600)
     return () => clearTimeout(timer)
     // handleConflict は安定した参照ではないが、再実行条件は
@@ -280,9 +523,11 @@ export default function App() {
     const timer = setTimeout(() => {
       setDateDirty(false)
       const date = currentDate
-      const generation = dateEditGenerationRef.current
-      dateSaveChainRef.current = dateSaveChainRef.current.then(() =>
-        updateCurrentDate(date, generation)
+      const epoch = dateSaveEpochRef.current
+      dateSaveChainRef.current = dateSaveChainRef.current.then(() => {
+        // 競合で再取得が始まっていたら、この古い入力は送らない
+        if (dateSaveEpochRef.current !== epoch) return
+        return updateCurrentDate(date)
           .then(() => setDateSaveError(null))
           .catch((e: unknown) => {
             if (e instanceof ConflictError) {
@@ -294,8 +539,8 @@ export default function App() {
                   : 'ゲーム内日付の保存に失敗しました',
               )
             }
-          }),
-      )
+          })
+      })
     }, 600)
     return () => clearTimeout(timer)
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -337,46 +582,17 @@ export default function App() {
     applyUpdate(quest, updateQuestCollectedDelta(quest.id, delta))
   }
 
-  const handleImportFile = async (file: File) => {
-    if (
-      !window.confirm(
-        '現在のデータをインポート内容で置き換えます。よろしいですか？',
-      )
-    ) {
-      return
+  // 作成成功を一覧へ反映する。再取得の最中なら、その結果への
+  // 合流用にも控える。既に一覧にあるidは二重に追加しない
+  // （再取得結果に含まれていた場合や、冪等キーの再送で
+  // 既存クエストが返ってきた場合）。
+  const handleCreate = (quest: Quest) => {
+    for (const collector of pendingCreateCollectorsRef.current) {
+      collector.push(quest)
     }
-    setDataMessage(null)
-    setUpdateError(null)
-    try {
-      await importState(await file.text())
-      stateEpochRef.current += 1
-      const [data, total, date] = await Promise.all([
-        fetchQuests(),
-        fetchFameTotal(),
-        fetchCurrentDate(),
-      ])
-      setQuests(data)
-      setFameDirty(false)
-      setFameTotal(total)
-      setFameLoaded(true)
-      setFameUnavailable(false)
-      // 未保存の編集を持ち越さない（古い世代での不要な保存と
-      // 競合表示を防ぐ）
-      setDateDirty(false)
-      setCurrentDate(date)
-      setDateLoaded(true)
-      setDateUnavailable(false)
-      setDateSaveError(null)
-      setDataMessage('インポートしました')
-    } catch (e: unknown) {
-      if (e instanceof ConflictError) {
-        handleConflict()
-      } else {
-        setUpdateError(
-          e instanceof Error ? e.message : 'インポートに失敗しました',
-        )
-      }
-    }
+    setQuests((prev) =>
+      prev.some((q) => q.id === quest.id) ? prev : [...prev, quest],
+    )
   }
 
   const inProgress = quests.filter((q) => q.status === 'in_progress')
@@ -426,7 +642,6 @@ export default function App() {
               value={fameTotal}
               disabled={fameUnavailable}
               onChange={(e) => {
-                fameEditGenerationRef.current = currentGeneration()
                 setFameDirty(true)
                 setFameTotal(Number(e.target.value) || 0)
               }}
@@ -454,7 +669,6 @@ export default function App() {
               disabled={dateUnavailable}
               aria-invalid={dateInvalid}
               onChange={(e) => {
-                dateEditGenerationRef.current = currentGeneration()
                 setDateSaveError(null)
                 setDateDirty(true)
                 setCurrentDate(e.target.value)
@@ -481,24 +695,6 @@ export default function App() {
           >
             ログアウト
           </button>
-          <button
-            type="button"
-            className="data-button"
-            onClick={() => importInputRef.current?.click()}
-          >
-            インポート
-          </button>
-          <input
-            ref={importInputRef}
-            type="file"
-            accept="application/json,.json"
-            hidden
-            onChange={(e) => {
-              const file = e.target.files?.[0]
-              e.target.value = ''
-              if (file) void handleImportFile(file)
-            }}
-          />
           {dataMessage && <span className="data-message">{dataMessage}</span>}
         </div>
       </header>
@@ -512,6 +708,9 @@ export default function App() {
           </p>
         )}
         {updateError && <p className="error">{updateError}</p>}
+        {!loading && !error && (
+          <QuestForm onCreate={handleCreate} onConflict={handleConflict} />
+        )}
         {!loading && !error && (
           <ul className="quest-list">
             {sortedQuests.map(({ quest: q, days }) => (

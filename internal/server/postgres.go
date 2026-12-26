@@ -37,9 +37,9 @@ const startupTimeout = 30 * time.Second
 
 // postgresStorage stores the state document as one jsonb row in
 // Postgres (Neon in production). Every save archives the replaced
-// state into state_history in the same transaction (imports use
-// reason "import"), and a version column provides optimistic
-// locking against overlapping instances.
+// state into state_history in the same transaction, and a version
+// column provides optimistic locking against overlapping
+// instances.
 type postgresStorage struct {
 	pool    *pgxpool.Pool
 	queries *db.Queries
@@ -115,26 +115,18 @@ func (p *postgresStorage) load() (state, int64, error) {
 	// Same lenient validation as loading a data file: free-form
 	// deadlines from before validation existed must not block
 	// startup.
-	st, err := decodeState(row.State, false)
+	st, err := decodeState(row.State)
 	if err != nil {
 		return state{}, 0, fmt.Errorf("保存された状態が不正です: %w", err)
 	}
 	return st, row.Version, nil
 }
 
-func (p *postgresStorage) save(st state, expectedVersion int64) (int64, error) {
-	return p.write(st, expectedVersion, "save")
-}
-
-func (p *postgresStorage) replace(st state, expectedVersion int64) (int64, error) {
-	return p.write(st, expectedVersion, "import")
-}
-
-// write archives the current stored state, then replaces it, in
+// save archives the current stored state, then replaces it, in
 // one transaction guarded by the expected version. A failed or
 // conflicting write therefore leaves both the state and the
 // history untouched.
-func (p *postgresStorage) write(st state, expectedVersion int64, reason string) (int64, error) {
+func (p *postgresStorage) save(st state, expectedVersion int64) (int64, error) {
 	data, err := json.Marshal(st)
 	if err != nil {
 		return 0, err
@@ -162,7 +154,7 @@ func (p *postgresStorage) write(st state, expectedVersion int64, reason string) 
 	}
 	if err := q.InsertHistory(ctx, db.InsertHistoryParams{
 		State:  current.State,
-		Reason: reason,
+		Reason: "save",
 	}); err != nil {
 		return 0, err
 	}

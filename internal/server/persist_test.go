@@ -130,7 +130,7 @@ func TestFameEndpoints(t *testing.T) {
 	}
 }
 
-func TestExportImportRoundTrip(t *testing.T) {
+func TestExport(t *testing.T) {
 	s := New(domain.SeedQuests())
 	doRequest(t, s, http.MethodPut, "/api/fame", `{"total":6000}`)
 
@@ -141,82 +141,37 @@ func TestExportImportRoundTrip(t *testing.T) {
 	if cd := rec.Header().Get("Content-Disposition"); !strings.Contains(cd, "attachment") {
 		t.Errorf("export: expected attachment disposition, got %q", cd)
 	}
-	exported := rec.Body.String()
-
-	// 別のサーバーにインポートして同じ状態になること
-	s2 := New(nil)
-	rec = doRequest(t, s2, http.MethodPost, "/api/import", exported)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("import: expected 200, got %d (%s)", rec.Code, rec.Body.String())
+	// エクスポートは保存形式そのままなので、decodeState で
+	// 読み戻せること（手元バックアップとしての完全性）
+	st, err := decodeState(rec.Body.Bytes())
+	if err != nil {
+		t.Fatalf("decode exported state: %v", err)
 	}
-	rec = doRequest(t, s2, http.MethodGet, "/api/fame", "")
-	var fame fameResponse
-	if err := json.NewDecoder(rec.Body).Decode(&fame); err != nil {
-		t.Fatalf("decode fame: %v", err)
+	if st.FameTotal != 6000 {
+		t.Errorf("expected exported fame 6000, got %d", st.FameTotal)
 	}
-	if fame.Total != 6000 {
-		t.Errorf("expected imported fame 6000, got %d", fame.Total)
+	if len(st.Quests) != len(domain.SeedQuests()) {
+		t.Errorf("expected %d exported quests, got %d", len(domain.SeedQuests()), len(st.Quests))
 	}
-	rec = doRequest(t, s2, http.MethodGet, "/api/quests", "")
-	var quests []domain.Quest
-	if err := json.NewDecoder(rec.Body).Decode(&quests); err != nil {
-		t.Fatalf("decode quests: %v", err)
-	}
-	if len(quests) != len(domain.SeedQuests()) {
-		t.Errorf("expected %d imported quests, got %d", len(domain.SeedQuests()), len(quests))
-	}
-}
-
-func TestImportValidation(t *testing.T) {
-	s := New(domain.SeedQuests())
-	cases := []struct {
-		name string
-		body string
-	}{
-		{"not json", `{`},
-		{"invalid status", `{"version":1,"fameTotal":0,"quests":[{"id":"a","name":"A","points":10,"route":"カイ編","status":"bogus"}]}`},
-		{"duplicate id", `{"version":1,"fameTotal":0,"quests":[{"id":"a","name":"A","points":10,"route":"カイ編","status":"completed"},{"id":"a","name":"B","points":10,"route":"カイ編","status":"completed"}]}`},
-		{"empty id", `{"version":1,"fameTotal":0,"quests":[{"id":"","name":"A","points":10,"route":"カイ編","status":"completed"}]}`},
-		{"bad delivery", `{"version":1,"fameTotal":0,"quests":[{"id":"a","name":"A","points":10,"route":"カイ編","status":"in_progress","delivery":{"item":"野菜","collected":0,"required":0}}]}`},
-	}
-	for _, c := range cases {
-		rec := doRequest(t, s, http.MethodPost, "/api/import", c.body)
-		if rec.Code != http.StatusBadRequest {
-			t.Errorf("%s: expected 400, got %d", c.name, rec.Code)
-		}
-	}
-	// 失敗したインポートで既存データが壊れていないこと
-	rec := doRequest(t, s, http.MethodGet, "/api/quests", "")
-	var quests []domain.Quest
-	if err := json.NewDecoder(rec.Body).Decode(&quests); err != nil {
-		t.Fatalf("decode quests: %v", err)
-	}
-	if len(quests) != len(domain.SeedQuests()) {
-		t.Errorf("quests changed after failed imports: %d", len(quests))
-	}
-}
-
-func TestImportOversizedBody(t *testing.T) {
-	s := New(domain.SeedQuests())
-	// サイズ以外は有効な本文にして、上限そのものを検査する
-	body := `{"version":1,"fameTotal":0,"quests":[{"id":"a","name":"` +
-		strings.Repeat("x", maxImportBodyBytes) +
-		`","points":10,"route":"カイ編","status":"completed"}]}`
-	rec := doRequest(t, s, http.MethodPost, "/api/import", body)
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400, got %d", rec.Code)
+	if st.CurrentDate != domain.SeedCurrentDate {
+		t.Errorf("expected exported date %q, got %q", domain.SeedCurrentDate, st.CurrentDate)
 	}
 }
 
 // TestImportRejectsIncomplete covers the destructive paths: payloads
 // that decode to a zero state must be rejected, and the stored
 // state must survive every rejection untouched.
-func TestImportRejectsIncomplete(t *testing.T) {
-	s := New(domain.SeedQuests())
+
+// TestDecodeStateRejectsInvalid covers the destructive paths: a
+// stored document that decodes to a zero or inconsistent state
+// must be rejected at load instead of wiping data on the next
+// save. Date fields stay lenient (legacy free-form deadlines).
+func TestDecodeStateRejectsInvalid(t *testing.T) {
 	cases := []struct {
 		name string
 		body string
 	}{
+		{"not json", `{`},
 		{"empty object", `{}`},
 		{"null", `null`},
 		{"missing fameTotal", `{"version":1,"quests":[]}`},
@@ -224,110 +179,30 @@ func TestImportRejectsIncomplete(t *testing.T) {
 		{"null fameTotal", `{"version":1,"fameTotal":null,"quests":[]}`},
 		{"null quests", `{"version":1,"fameTotal":100,"quests":null}`},
 		{"unrelated json", `{"foo":"bar"}`},
-		{"missing version", `{"fameTotal":100,"quests":[]}`},
 		{"wrong version", `{"version":3,"fameTotal":100,"quests":[]}`},
 		{"unknown field", `{"version":1,"fameTotal":100,"quests":[],"extra":1}`},
+		{"null currentDate", `{"version":2,"fameTotal":100,"currentDate":null,"quests":[]}`},
+		{"invalid status", `{"version":1,"fameTotal":0,"quests":[{"id":"a","name":"A","points":10,"route":"カイ編","status":"bogus"}]}`},
+		{"duplicate id", `{"version":1,"fameTotal":0,"quests":[{"id":"a","name":"A","points":10,"route":"カイ編","status":"completed"},{"id":"a","name":"B","points":10,"route":"カイ編","status":"completed"}]}`},
+		{"empty id", `{"version":1,"fameTotal":0,"quests":[{"id":"","name":"A","points":10,"route":"カイ編","status":"completed"}]}`},
 		{"id with slash", `{"version":1,"fameTotal":0,"quests":[{"id":"a/b","name":"A","points":10,"route":"カイ編","status":"completed"}]}`},
 		{"negative points", `{"version":1,"fameTotal":0,"quests":[{"id":"a","name":"A","points":-1,"route":"カイ編","status":"completed"}]}`},
-		{"invalid currentDate", `{"version":2,"fameTotal":100,"currentDate":"13/1","quests":[]}`},
-		{"null currentDate", `{"version":2,"fameTotal":100,"currentDate":null,"quests":[]}`},
-		{"invalid deadline", `{"version":2,"fameTotal":100,"quests":[{"id":"a","name":"A","points":10,"route":"カイ編","deadline":"9/31","status":"in_progress"}]}`},
+		{"bad delivery", `{"version":1,"fameTotal":0,"quests":[{"id":"a","name":"A","points":10,"route":"カイ編","status":"in_progress","delivery":{"item":"野菜","collected":0,"required":0}}]}`},
 	}
 	for _, c := range cases {
-		rec := doRequest(t, s, http.MethodPost, "/api/import", c.body)
-		if rec.Code != http.StatusBadRequest {
-			t.Errorf("%s: expected 400, got %d", c.name, rec.Code)
+		if _, err := decodeState([]byte(c.body)); err == nil {
+			t.Errorf("%s: expected error, got nil", c.name)
 		}
 	}
-	// どの拒否でも既存データが無事なこと
-	rec := doRequest(t, s, http.MethodGet, "/api/quests", "")
-	var quests []domain.Quest
-	if err := json.NewDecoder(rec.Body).Decode(&quests); err != nil {
-		t.Fatalf("decode quests: %v", err)
-	}
-	if len(quests) != len(domain.SeedQuests()) {
-		t.Errorf("quests changed after rejected imports: %d", len(quests))
-	}
-	rec = doRequest(t, s, http.MethodGet, "/api/fame", "")
-	var fame fameResponse
-	if err := json.NewDecoder(rec.Body).Decode(&fame); err != nil {
-		t.Fatalf("decode fame: %v", err)
-	}
-	if fame.Total != domain.SeedFameTotal {
-		t.Errorf("fame changed after rejected imports: %d", fame.Total)
-	}
-}
-
-func TestGenerationConflict(t *testing.T) {
-	s := New(domain.SeedQuests())
-
-	rec := doRequest(t, s, http.MethodGet, "/api/quests", "")
-	gen := rec.Header().Get(headerStateGeneration)
-	if gen == "" {
-		t.Fatal("expected generation header on GET /api/quests")
-	}
-
-	// インポートで世代が進む
-	rec = doRequest(t, s, http.MethodPost, "/api/import",
-		`{"version":1,"fameTotal":100,"quests":[{"id":"a","name":"A","points":10,"route":"カイ編","status":"in_progress"}]}`)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("import: expected 200, got %d", rec.Code)
-	}
-	newGen := rec.Header().Get(headerStateGeneration)
-	if newGen == "" || newGen == gen {
-		t.Fatalf("expected generation to change after import: %q -> %q", gen, newGen)
-	}
-
-	patch := func(generation string) int {
-		req := httptest.NewRequest(http.MethodPatch, "/api/quests/a", strings.NewReader(`{"status":"completed"}`))
-		if generation != "" {
-			req.Header.Set(headerStateGeneration, generation)
+	// バージョンなし・currentDate なしの旧形式は受理される
+	for _, body := range []string{
+		`{"fameTotal":100,"quests":[]}`,
+		`{"version":1,"fameTotal":100,"quests":[]}`,
+		`{"version":2,"fameTotal":100,"currentDate":"10/3","quests":[]}`,
+	} {
+		if _, err := decodeState([]byte(body)); err != nil {
+			t.Errorf("valid document %s rejected: %v", body, err)
 		}
-		rec := httptest.NewRecorder()
-		s.Handler().ServeHTTP(rec, req)
-		return rec.Code
-	}
-	if code := patch(gen); code != http.StatusConflict {
-		t.Errorf("stale generation: expected 409, got %d", code)
-	}
-	if code := patch(newGen); code != http.StatusOK {
-		t.Errorf("current generation: expected 200, got %d", code)
-	}
-	if code := patch(""); code != http.StatusOK {
-		t.Errorf("no generation header: expected 200, got %d", code)
-	}
-
-	// 古い世代からのインポートも拒否されること
-	req := httptest.NewRequest(http.MethodPost, "/api/import",
-		strings.NewReader(`{"version":1,"fameTotal":0,"quests":[]}`))
-	req.Header.Set(headerStateGeneration, gen)
-	rec = httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusConflict {
-		t.Errorf("stale generation import: expected 409, got %d", rec.Code)
-	}
-}
-
-func TestImportCreatesBackup(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "quests.json")
-	s, err := NewWithDataFile(path)
-	if err != nil {
-		t.Fatalf("NewWithDataFile: %v", err)
-	}
-	rec := doRequest(t, s, http.MethodPost, "/api/import", `{"version":1,"fameTotal":100,"quests":[]}`)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("import: expected 200, got %d", rec.Code)
-	}
-	data, err := os.ReadFile(path + ".bak")
-	if err != nil {
-		t.Fatalf("backup file not created: %v", err)
-	}
-	var bak state
-	if err := json.Unmarshal(data, &bak); err != nil {
-		t.Fatalf("decode backup: %v", err)
-	}
-	if bak.FameTotal != domain.SeedFameTotal || len(bak.Quests) != len(domain.SeedQuests()) {
-		t.Errorf("backup does not hold pre-import state: %+v", bak)
 	}
 }
 
@@ -385,37 +260,6 @@ func TestDateEndpoints(t *testing.T) {
 	}
 }
 
-func TestImportCurrentDate(t *testing.T) {
-	s := New(domain.SeedQuests())
-
-	// version 1（currentDate なし）のインポートでは現在の日付を保つ
-	rec := doRequest(t, s, http.MethodPost, "/api/import", `{"version":1,"fameTotal":100,"quests":[]}`)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("v1 import: expected 200, got %d", rec.Code)
-	}
-	if got := getDate(t, s); got != domain.SeedCurrentDate {
-		t.Errorf("v1 import changed date: %q", got)
-	}
-
-	// version 2 の currentDate は反映される
-	rec = doRequest(t, s, http.MethodPost, "/api/import", `{"version":2,"fameTotal":100,"currentDate":"10/3","quests":[]}`)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("v2 import: expected 200, got %d", rec.Code)
-	}
-	if got := getDate(t, s); got != "10/3" {
-		t.Errorf("v2 import date = %q, want 10/3", got)
-	}
-
-	// 明示的な空文字はクリアとして扱う
-	rec = doRequest(t, s, http.MethodPost, "/api/import", `{"version":2,"fameTotal":100,"currentDate":"","quests":[]}`)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("v2 import clear: expected 200, got %d", rec.Code)
-	}
-	if got := getDate(t, s); got != "" {
-		t.Errorf("v2 import clear date = %q, want empty", got)
-	}
-}
-
 func TestLoadLegacyDeadline(t *testing.T) {
 	// 期日検証が入る前のデータファイル（自由形式の期日）でも
 	// 起動でき、期日はそのまま保持されること
@@ -435,11 +279,6 @@ func TestLoadLegacyDeadline(t *testing.T) {
 	}
 	if len(quests) != 1 || quests[0].Deadline != "未定" {
 		t.Errorf("legacy deadline not preserved: %+v", quests)
-	}
-	// 同じ内容のインポートは厳格に拒否される
-	rec = doRequest(t, s, http.MethodPost, "/api/import", legacy)
-	if rec.Code != http.StatusBadRequest {
-		t.Errorf("import legacy deadline: expected 400, got %d", rec.Code)
 	}
 }
 
