@@ -39,7 +39,19 @@ export default defineConfig({
       cwd: '..',
       env: {
         PORT: String(apiPort),
+        // 待受をループバックに限定し、テストデータを外部から
+        // 読み書きできないようにする
+        FQT_BIND_HOST: '127.0.0.1',
         FQT_DATA_FILE: dataFile,
+        // 親環境にDB・認証設定が残っていても実DBに接続したり
+        // 認証を要求したりしないよう、空文字で明示的に無効化する
+        // （webServer.envは親環境に追加されるため）
+        FQT_DATABASE_URL: '',
+        FQT_GOOGLE_CLIENT_ID: '',
+        FQT_GOOGLE_CLIENT_SECRET: '',
+        FQT_ALLOWED_EMAIL: '',
+        FQT_SESSION_SECRET: '',
+        FQT_OAUTH_REDIRECT_URL: '',
       },
       url: `http://127.0.0.1:${apiPort}/health`,
       reuseExistingServer: false,
