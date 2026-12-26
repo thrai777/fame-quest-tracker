@@ -3,11 +3,64 @@ import { expect, test, type Page } from '@playwright/test'
 // サーバーの状態を共有し、シードデータ（クエスト2件・名声4870pt・
 // ゲーム内日付7/29）から始まる前提で、順番に実行する。
 test.describe.serial('主要フロー', () => {
-  const createdName = 'E2Eテストクエスト'
+  let createdName = 'E2Eテストクエスト'
 
   function questCard(page: Page, name: string) {
     return page.locator('.quest-card', { hasText: name })
   }
+
+  // 再試行時はwebServerが再起動せず、前回の試行で変更した状態が
+  // 残る。各試行の開始前にAPIで状態をシード相当へ戻し、作成する
+  // クエスト名も試行ごとに変えて、前回の残りと衝突しないようにする。
+  test.beforeAll(async ({ request }, testInfo) => {
+    createdName =
+      testInfo.retry === 0
+        ? 'E2Eテストクエスト'
+        : `E2Eテストクエスト（再試行${testInfo.retry}）`
+
+    interface QuestState {
+      id: string
+      name: string
+      status: string
+      delivery?: { collected: number }
+    }
+    const res = await request.get('/api/quests')
+    expect(res.ok()).toBeTruthy()
+    const quests = (await res.json()) as QuestState[]
+
+    for (const quest of quests) {
+      if (quest.name.startsWith('E2Eテストクエスト')) {
+        // 前回の試行で作ったクエストは完了扱いにして、進行中の
+        // 件数・獲得予定ポイントの検証に影響させない
+        if (quest.status !== 'completed') {
+          const patched = await request.patch(`/api/quests/${quest.id}`, {
+            data: { status: 'completed' },
+          })
+          expect(patched.ok()).toBeTruthy()
+        }
+      } else if (quest.status !== 'in_progress') {
+        const patched = await request.patch(`/api/quests/${quest.id}`, {
+          data: { status: 'in_progress' },
+        })
+        expect(patched.ok()).toBeTruthy()
+      }
+      if (
+        quest.name === 'サラミス迎賓館への野菜納入' &&
+        quest.delivery &&
+        quest.delivery.collected !== 16
+      ) {
+        const patched = await request.patch(`/api/quests/${quest.id}`, {
+          data: { collected: 16 },
+        })
+        expect(patched.ok()).toBeTruthy()
+      }
+    }
+
+    const fame = await request.put('/api/fame', { data: { total: 4870 } })
+    expect(fame.ok()).toBeTruthy()
+    const date = await request.put('/api/date', { data: { date: '7/29' } })
+    expect(date.ok()).toBeTruthy()
+  })
 
   test('トップページにシードデータのクエスト一覧が表示される', async ({
     page,
@@ -83,7 +136,15 @@ test.describe.serial('主要フロー', () => {
   test('名声合計を入力するとレベル表示が変わり、保存される', async ({
     page,
   }) => {
+    // 初期GETの完了前に入力すると、遅れて届いた取得値で入力が
+    // 上書きされる。取得完了を待ってから編集する（名声欄の初期値も
+    // 4870のため、値の確認だけでは完了を判定できない）
+    const fameLoaded = page.waitForResponse(
+      (res) =>
+        res.url().includes('/api/fame') && res.request().method() === 'GET',
+    )
     await page.goto('/')
+    await fameLoaded
 
     const saved = page.waitForResponse(
       (res) =>
@@ -136,7 +197,13 @@ test.describe.serial('主要フロー', () => {
   test('ゲーム内日付を変えると期日アラートの色分けが変わる', async ({
     page,
   }) => {
+    // 初期GETの完了前に入力すると取得値で上書きされるため待つ
+    const dateLoaded = page.waitForResponse(
+      (res) =>
+        res.url().includes('/api/date') && res.request().method() === 'GET',
+    )
     await page.goto('/')
+    await dateLoaded
 
     const badge = questCard(page, '永遠の愛の花束').locator('.deadline-badge')
     const dateInput = page.getByLabel(/ゲーム内日付/)
