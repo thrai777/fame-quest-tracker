@@ -92,9 +92,9 @@ Google Cloud 側では OAuth クライアント（ウェブアプリケーショ
 docker build -t fame-quest-tracker .
 ```
 
-Cloud Run の想定設定: リージョン `asia-northeast1`、min-instances 0、**max-instances 1**、未認証アクセス許可（アプリ側のGoogleログインで守る）。環境変数は `FQT_DATABASE_URL` と上記の認証4点で、シークレット類は Secret Manager 経由が望ましい。
+Cloud Run の想定設定: min-instances 0、**max-instances 1**、未認証アクセス許可（アプリ側のGoogleログインで守る）。環境変数は `FQT_DATABASE_URL` と上記の認証4点で、シークレット類は Secret Manager 経由が望ましい。
 
-Neon の接続文字列は**プール用ではなく直接接続**（ホスト名に `-pooler` が付かない方）を使うこと。プール接続（PgBouncer のトランザクションモード）では pgx の prepared statement が衝突して起動に失敗する（`prepared statement name is already in use`）。`default_query_exec_mode=simple_protocol` で回避すると今度は jsonb カラムへの `[]byte` 投入が bytea リテラル化されて壊れるため、現状は直接接続が前提。接続プールは最大2本なので直接接続で問題ない。なお Neon に東京リージョンは無く、最寄りはシンガポール（`ap-southeast-1`）。状態はメモリ保持＋保存時のみ書き込む作りなので、往復遅延の影響はほぼない。
+Neon の接続文字列は**プール用ではなく直接接続**（ホスト名に `-pooler` が付かない方）を使うこと。プール接続（PgBouncer のトランザクションモード）では pgx の prepared statement が衝突して起動に失敗する（`prepared statement name is already in use`）。`default_query_exec_mode=simple_protocol` で回避すると今度は jsonb カラムへの `[]byte` 投入が bytea リテラル化されて壊れるため、現状は直接接続が前提。接続プールは最大2本なので直接接続で問題ない。状態はメモリ保持＋保存時のみ書き込む作りなので、DBとの往復遅延の影響はほぼない。
 
 ## テスト
 
