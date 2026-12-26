@@ -358,6 +358,79 @@ func TestCreateQuestOversizedBody(t *testing.T) {
 	}
 }
 
+// TestCreateQuestIdempotencyKey covers retrying a creation whose
+// result was unknown: the same key and content returns the
+// already-created quest (200, same id, no duplicate), while the
+// same key with different content is a 409.
+func TestCreateQuestIdempotencyKey(t *testing.T) {
+	s := New(domain.SeedQuests())
+	body := `{"name":"再送テスト","points":100,"idempotencyKey":"test-key-1"}`
+
+	rec := postQuest(t, s, body)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("first create: expected 201, got %d: %s", rec.Code, rec.Body)
+	}
+	var created domain.Quest
+	if err := json.NewDecoder(rec.Body).Decode(&created); err != nil {
+		t.Fatalf("decode created quest: %v", err)
+	}
+
+	// 状態が進んでいても、同じキー・同じ内容の再送は既存を返す
+	if rec := patchQuest(t, s, created.ID, `{"status":"in_progress"}`); rec.Code != http.StatusOK {
+		t.Fatalf("patch created quest: expected 200, got %d", rec.Code)
+	}
+	rec = postQuest(t, s, body)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("retry: expected 200, got %d: %s", rec.Code, rec.Body)
+	}
+	var retried domain.Quest
+	if err := json.NewDecoder(rec.Body).Decode(&retried); err != nil {
+		t.Fatalf("decode retried quest: %v", err)
+	}
+	if retried.ID != created.ID || retried.Status != domain.StatusInProgress {
+		t.Errorf("retry must return the existing quest, got %+v", retried)
+	}
+	if len(s.quests) != len(domain.SeedQuests())+1 {
+		t.Errorf("retry must not add a duplicate: %d quests", len(s.quests))
+	}
+
+	// 同じキーで内容が違うのは再送ではなく409
+	rec = postQuest(t, s, `{"name":"別のクエスト","idempotencyKey":"test-key-1"}`)
+	if rec.Code != http.StatusConflict {
+		t.Errorf("same key, different content: expected 409, got %d", rec.Code)
+	}
+	if len(s.quests) != len(domain.SeedQuests())+1 {
+		t.Errorf("conflicting key reuse must not add a quest")
+	}
+
+	// 違うキーなら同じ内容でも別クエストになる
+	rec = postQuest(t, s, `{"name":"再送テスト","points":100,"idempotencyKey":"test-key-2"}`)
+	if rec.Code != http.StatusCreated {
+		t.Errorf("different key: expected 201, got %d", rec.Code)
+	}
+}
+
+func TestCreateQuestInvalidIdempotencyKey(t *testing.T) {
+	cases := map[string]string{
+		"empty":     `{"name":"x","idempotencyKey":""}`,
+		"bad chars": `{"name":"x","idempotencyKey":"a b/c"}`,
+		"too long":  `{"name":"x","idempotencyKey":"` + strings.Repeat("a", maxIdempotencyKeyLength+1) + `"}`,
+		"leading -": `{"name":"x","idempotencyKey":"-abc"}`,
+	}
+	for name, body := range cases {
+		t.Run(name, func(t *testing.T) {
+			s := New(domain.SeedQuests())
+			rec := postQuest(t, s, body)
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("expected 400, got %d: %s", rec.Code, rec.Body)
+			}
+			if len(s.quests) != len(domain.SeedQuests()) {
+				t.Errorf("invalid key must not add a quest")
+			}
+		})
+	}
+}
+
 func requestWithGeneration(t *testing.T, s *Server, method, path, body, generation string) *httptest.ResponseRecorder {
 	t.Helper()
 	rec := httptest.NewRecorder()

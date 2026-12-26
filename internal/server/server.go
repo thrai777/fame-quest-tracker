@@ -4,6 +4,7 @@ package server
 import (
 	"bytes"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -285,17 +286,61 @@ func (s *Server) handleListQuests(w http.ResponseWriter, r *http.Request) {
 // value: name is required, the rest default to zero/empty. The id
 // and status are assigned by the server (a fresh quest starts as
 // not_accepted), and a delivery starts at collected 0, so none of
-// them are accepted from the client.
+// them are accepted from the client. IdempotencyKey is optional:
+// when present, the quest id is derived from it (see
+// idempotentQuestID) so retrying a creation whose result was
+// unknown returns the already-created quest instead of adding a
+// duplicate under a fresh id.
 type createQuestRequest struct {
-	Name     *string `json:"name"`
-	Points   *int    `json:"points"`
-	Route    *string `json:"route"`
-	Deadline *string `json:"deadline"`
-	Note     *string `json:"note"`
-	Delivery *struct {
+	Name           *string `json:"name"`
+	Points         *int    `json:"points"`
+	Route          *string `json:"route"`
+	Deadline       *string `json:"deadline"`
+	Note           *string `json:"note"`
+	IdempotencyKey *string `json:"idempotencyKey"`
+	Delivery       *struct {
 		Item     *string `json:"item"`
 		Required *int    `json:"required"`
 	} `json:"delivery"`
+}
+
+// maxIdempotencyKeyLength bounds the client-generated key (the
+// web UI sends a UUID). The character set matches quest ids.
+const maxIdempotencyKeyLength = 128
+
+// idempotentQuestID derives the quest id for an idempotency key:
+// "q-" plus the first 16 hex digits of the key's SHA-256. Deriving
+// the id (instead of storing key -> id mappings in the state
+// document) keeps the persisted format unchanged, so older
+// versions sharing the storage during a rollout can still read
+// it. A retry finds the quest by this id; a different key
+// colliding on 64 bits is practically impossible, and the content
+// comparison on the retry path turns even that into a 409 rather
+// than a silent wrong result.
+func idempotentQuestID(key string) string {
+	sum := sha256.Sum256([]byte("fame-quest-tracker:create:" + key))
+	return "q-" + hex.EncodeToString(sum[:8])
+}
+
+// sameCreateContent reports whether an existing quest matches a
+// creation request's content. Status and the collected count are
+// ignored: both may legitimately have moved on since the original
+// creation whose response was lost.
+func sameCreateContent(existing, requested domain.Quest) bool {
+	if existing.Name != requested.Name || existing.Points != requested.Points ||
+		existing.Route != requested.Route || existing.Deadline != requested.Deadline ||
+		existing.Note != requested.Note {
+		return false
+	}
+	if (existing.Delivery == nil) != (requested.Delivery == nil) {
+		return false
+	}
+	if existing.Delivery != nil &&
+		(existing.Delivery.Item != requested.Delivery.Item ||
+			existing.Delivery.Required != requested.Delivery.Required) {
+		return false
+	}
+	return true
 }
 
 // newQuestID returns a random quest id ("q-" plus 16 hex digits)
@@ -372,6 +417,12 @@ func (s *Server) handleCreateQuest(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "制御文字 (NUL) は使えません")
 		return
 	}
+	if req.IdempotencyKey != nil &&
+		(len(*req.IdempotencyKey) > maxIdempotencyKeyLength ||
+			!questIDPattern.MatchString(*req.IdempotencyKey)) {
+		writeError(w, http.StatusBadRequest, "idempotencyKey が不正です")
+		return
+	}
 
 	if !s.lockForMutation(w) {
 		return
@@ -380,23 +431,45 @@ func (s *Server) handleCreateQuest(w http.ResponseWriter, r *http.Request) {
 	if !s.checkGenerationLocked(w, r) {
 		return
 	}
-	for {
-		id, err := newQuestID()
-		if err != nil {
-			log.Printf("クエストidの生成に失敗しました: %v", err)
-			writeError(w, http.StatusInternalServerError, "クエストの作成に失敗しました")
+	if req.IdempotencyKey != nil {
+		quest.ID = idempotentQuestID(*req.IdempotencyKey)
+		for _, existing := range s.quests {
+			if existing.ID != quest.ID {
+				continue
+			}
+			// A retry of a creation whose result was unknown
+			// (lost response, ambiguous commit): return the
+			// quest that is already there instead of adding a
+			// duplicate. The same key with different content is
+			// a client bug, not a retry.
+			s.setGenerationHeader(w)
+			if sameCreateContent(existing, quest) {
+				writeJSON(w, http.StatusOK, existing)
+			} else {
+				writeError(w, http.StatusConflict,
+					"同じ idempotencyKey で異なる内容が登録されています")
+			}
 			return
 		}
-		taken := false
-		for _, q := range s.quests {
-			if q.ID == id {
-				taken = true
+	} else {
+		for {
+			id, err := newQuestID()
+			if err != nil {
+				log.Printf("クエストidの生成に失敗しました: %v", err)
+				writeError(w, http.StatusInternalServerError, "クエストの作成に失敗しました")
+				return
+			}
+			taken := false
+			for _, q := range s.quests {
+				if q.ID == id {
+					taken = true
+					break
+				}
+			}
+			if !taken {
+				quest.ID = id
 				break
 			}
-		}
-		if !taken {
-			quest.ID = id
-			break
 		}
 	}
 	s.quests = append(s.quests, quest)

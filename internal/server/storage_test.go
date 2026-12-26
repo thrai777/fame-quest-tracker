@@ -233,6 +233,46 @@ func TestServerConflictResyncsAndReturns409(t *testing.T) {
 	}
 }
 
+// TestCreateRetryAfterAmbiguousCommit covers the lost-confirmation
+// path: the commit landed but the API answered 500, and the client
+// retries with the same idempotency key. Exactly one quest must
+// exist afterwards.
+func TestCreateRetryAfterAmbiguousCommit(t *testing.T) {
+	fake := &fakeStorage{}
+	s, err := newWithStorage(fake)
+	if err != nil {
+		t.Fatalf("newWithStorage: %v", err)
+	}
+	seedCount := len(domain.SeedQuests())
+	body := `{"name":"結果不明の作成","idempotencyKey":"retry-key-1"}`
+
+	fake.commitThenFail = true
+	rec := doRequest(t, s, http.MethodPost, "/api/quests", body)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("ambiguous create: expected 500, got %d", rec.Code)
+	}
+
+	fake.commitThenFail = false
+	rec = doRequest(t, s, http.MethodPost, "/api/quests", body)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("retry after ambiguous commit: expected 200, got %d: %s", rec.Code, rec.Body)
+	}
+	var quest domain.Quest
+	if err := json.NewDecoder(rec.Body).Decode(&quest); err != nil {
+		t.Fatalf("decode retried quest: %v", err)
+	}
+	found := 0
+	for _, q := range fake.st.Quests {
+		if q.ID == quest.ID {
+			found++
+		}
+	}
+	if len(fake.st.Quests) != seedCount+1 || found != 1 {
+		t.Errorf("expected the quest exactly once in storage, got %d quests (%d matches)",
+			len(fake.st.Quests), found)
+	}
+}
+
 // TestStaleScreenAfterReplacementByOlderVersion mirrors a rollout
 // where the older version (with import) replaces the whole state
 // in the shared storage: a screen loaded before the replacement
