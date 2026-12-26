@@ -104,6 +104,8 @@ Cloud Run の想定設定: min-instances 0、**max-instances 1**、未認証ア�
 
 Neon の接続文字列は**プール用ではなく直接接続**（ホスト名に `-pooler` が付かない方）を使うこと。プール接続（PgBouncer のトランザクションモード）では pgx の prepared statement が衝突して起動に失敗する（`prepared statement name is already in use`）。`default_query_exec_mode=simple_protocol` で回避すると今度は jsonb カラムへの `[]byte` 投入が bytea リテラル化されて壊れるため、現状は直接接続が前提。接続プールは最大2本なので直接接続で問題ない。状態はメモリ保持＋保存時のみ書き込む作りなので、DBとの往復遅延の影響はほぼない。
 
+デプロイは自動化されている。`main` へのマージでCI（go / web / docker / e2e）が成功すると、GitHub Actions（`.github/workflows/deploy.yml`）がイメージをビルドしてArtifact Registryへpushし、Cloud Runへデプロイして `/health` を確認する。GCPへの認証はWorkload Identity Federation（鍵ファイルなし、このリポジトリの `main` ブランチからのみ許可）で、接続先（プロジェクト・リージョン・サービス名等）はリポジトリに書かずGitHub Actionsのvariablesで渡す。イメージタグはコミットSHAで、Artifact Registryの古いイメージは自動削除ポリシーで掃除される。ロールバックは、Cloud Runのトラフィックを前のリビジョンへ戻すか、問題のコミットをrevertして再マージする。
+
 ## テスト
 
 ```bash
@@ -133,6 +135,7 @@ npm run test:e2e
 - [x] デプロイ準備（フロント同梱＋Googleログイン＋Dockerfile）
 - [x] Cloud Run + Neon へ公開（v0.1）
 - [x] Playwright E2Eテスト（主要フロー、CIでも実行）
+- [x] デプロイ自動化（GitHub Actions＋Workload Identity Federation、CI成功後にCloud Runへ）
 - [ ] 独自ドメイン（v0.2）
 
 ## 依存関係の更新ルール
