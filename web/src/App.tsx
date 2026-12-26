@@ -165,6 +165,18 @@ function QuestForm({ onCreate, onConflict }: QuestFormProps) {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!canSubmit) return
+    // 成功時のリセットで送信中の編集を消さないよう、送信開始
+    // 時点の入力を控えておく
+    const submitted = {
+      name,
+      points,
+      route,
+      deadline,
+      note,
+      withDelivery,
+      deliveryItem,
+      deliveryRequired,
+    }
     setSubmitting(true)
     setFormError(null)
     try {
@@ -184,13 +196,16 @@ function QuestForm({ onCreate, onConflict }: QuestFormProps) {
           : {}),
       })
       onCreate(created)
-      setName('')
-      setPoints('')
-      setDeadline('')
-      setNote('')
-      setWithDelivery(false)
-      setDeliveryItem('')
-      setDeliveryRequired('')
+      // 送信開始時から変わっていない欄だけ空に戻す（送信中に
+      // 入力した次のクエストの内容は残す）
+      setName((v) => (v === submitted.name ? '' : v))
+      setPoints((v) => (v === submitted.points ? '' : v))
+      setRoute((v) => (v === submitted.route ? '' : v))
+      setDeadline((v) => (v === submitted.deadline ? '' : v))
+      setNote((v) => (v === submitted.note ? '' : v))
+      setWithDelivery((v) => (v === submitted.withDelivery ? false : v))
+      setDeliveryItem((v) => (v === submitted.deliveryItem ? '' : v))
+      setDeliveryRequired((v) => (v === submitted.deliveryRequired ? '' : v))
     } catch (err: unknown) {
       if (err instanceof ConflictError) {
         onConflict()
@@ -224,7 +239,6 @@ function QuestForm({ onCreate, onConflict }: QuestFormProps) {
           <input
             type="number"
             min={0}
-            step={10}
             value={points}
             placeholder="130"
             onChange={(e) => setPoints(e.target.value)}
