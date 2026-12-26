@@ -233,6 +233,57 @@ func TestServerConflictResyncsAndReturns409(t *testing.T) {
 	}
 }
 
+// TestStaleScreenAfterReplacementByOlderVersion mirrors a rollout
+// where the older version (with import) replaces the whole state
+// in the shared storage: a screen loaded before the replacement
+// must not update a same-id quest in the replaced state. The
+// first stale mutation still hits the storage version conflict
+// and resyncs; after that, the generation check rejects it.
+func TestStaleScreenAfterReplacementByOlderVersion(t *testing.T) {
+	fake := &fakeStorage{}
+	s, err := newWithStorage(fake)
+	if err != nil {
+		t.Fatalf("newWithStorage: %v", err)
+	}
+	target := domain.SeedQuests()[0]
+
+	// 旧版のインポートが状態を丸ごと置き換えた想定: 同じidの
+	// クエストが別の状態で入り、世代が進む
+	replaced := seedState()
+	replaced.Generation = 1
+	replaced.Quests[0].Status = domain.StatusCompleted
+	fake.st = replaced
+	fake.version++
+
+	// 置換前の画面（世代0）からの操作は409で、置換後の状態は
+	// 変わらない
+	rec := requestWithGeneration(t, s, http.MethodPatch, "/api/quests/"+target.ID,
+		`{"status":"failed"}`, "0")
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("stale patch before resync: expected 409, got %d", rec.Code)
+	}
+	if fake.st.Quests[0].Status != domain.StatusCompleted {
+		t.Errorf("replaced state must not change: status = %q", fake.st.Quests[0].Status)
+	}
+
+	// 再同期後も世代0の操作は世代照合で409になる
+	rec = requestWithGeneration(t, s, http.MethodPatch, "/api/quests/"+target.ID,
+		`{"status":"failed"}`, "0")
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("stale patch after resync: expected 409, got %d", rec.Code)
+	}
+	if s.quests[0].Status != domain.StatusCompleted {
+		t.Errorf("stale patch must not apply after resync: status = %q", s.quests[0].Status)
+	}
+
+	// 置換後の画面（世代1）からは通常どおり操作できる
+	rec = requestWithGeneration(t, s, http.MethodPatch, "/api/quests/"+target.ID,
+		`{"status":"in_progress"}`, "1")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("current-generation patch: expected 200, got %d", rec.Code)
+	}
+}
+
 // TestPostgresStorage exercises the real Postgres backend. It runs
 // only when FQT_TEST_DATABASE_URL points at a disposable database
 // (CI provides one; locally a Neon dev branch works too).

@@ -10,6 +10,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -211,6 +212,48 @@ func (s *Server) lockForRead(w http.ResponseWriter) (unlock func(), ok bool) {
 	return s.mu.Unlock, true
 }
 
+// generationHeader carries the state generation (see state in
+// persist.go): responses report the current value, and clients
+// echo it back on mutations. The generation only changes when
+// the whole state is replaced outside this version's API — an
+// import by an older version still serving during a rollout, or
+// a manual restore — so a mutation carrying an older generation
+// comes from a screen loaded before the replacement and must not
+// be applied to the replaced state by quest id alone.
+const generationHeader = "X-State-Generation"
+
+// setGenerationHeader reports the current generation. Callers
+// must hold s.mu (read or write).
+func (s *Server) setGenerationHeader(w http.ResponseWriter) {
+	w.Header().Set(generationHeader, strconv.FormatInt(s.generation, 10))
+}
+
+// checkGenerationLocked rejects a mutation whose generation
+// header does not match the current generation: 400 for a
+// malformed header, 409 for a stale one (the client reloads).
+// A missing header is accepted so plain curl calls keep working;
+// the web UI (including the pre-import-removal version, which
+// already sent this header) always sends it. Callers must hold
+// s.mu for writing, after any pending resync, so the comparison
+// is against the generation actually in memory.
+func (s *Server) checkGenerationLocked(w http.ResponseWriter, r *http.Request) bool {
+	header := r.Header.Get(generationHeader)
+	if header == "" {
+		return true
+	}
+	gen, err := strconv.ParseInt(header, 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, generationHeader+" が不正です")
+		return false
+	}
+	if gen != s.generation {
+		s.setGenerationHeader(w)
+		writeError(w, http.StatusConflict, "データが置き換えられています。再読み込みしてください")
+		return false
+	}
+	return true
+}
+
 // writeSaveError answers a failed saveLocked: 409 when another
 // instance wrote first (the client should reload), else 500.
 func writeSaveError(w http.ResponseWriter, err error) {
@@ -232,6 +275,7 @@ func (s *Server) handleListQuests(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	quests := cloneQuests(s.quests)
+	s.setGenerationHeader(w)
 	unlock()
 	writeJSON(w, http.StatusOK, quests)
 }
@@ -333,6 +377,9 @@ func (s *Server) handleCreateQuest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.mu.Unlock()
+	if !s.checkGenerationLocked(w, r) {
+		return
+	}
 	for {
 		id, err := newQuestID()
 		if err != nil {
@@ -354,9 +401,11 @@ func (s *Server) handleCreateQuest(w http.ResponseWriter, r *http.Request) {
 	}
 	s.quests = append(s.quests, quest)
 	if err := s.saveLocked(); err != nil {
+		s.setGenerationHeader(w)
 		writeSaveError(w, err)
 		return
 	}
+	s.setGenerationHeader(w)
 	writeJSON(w, http.StatusCreated, quest)
 }
 
@@ -433,6 +482,9 @@ func (s *Server) handleUpdateQuest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.mu.Unlock()
+	if !s.checkGenerationLocked(w, r) {
+		return
+	}
 	for i := range s.quests {
 		if s.quests[i].ID != id {
 			continue
@@ -450,12 +502,15 @@ func (s *Server) handleUpdateQuest(w http.ResponseWriter, r *http.Request) {
 			s.quests[i].Status = *req.Status
 		}
 		if err := s.saveLocked(); err != nil {
+			s.setGenerationHeader(w)
 			writeSaveError(w, err)
 			return
 		}
+		s.setGenerationHeader(w)
 		writeJSON(w, http.StatusOK, s.quests[i])
 		return
 	}
+	s.setGenerationHeader(w)
 	writeError(w, http.StatusNotFound, "クエストが見つかりません")
 }
 
@@ -469,6 +524,7 @@ func (s *Server) handleGetFame(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	total := s.fameTotal
+	s.setGenerationHeader(w)
 	unlock()
 	writeJSON(w, http.StatusOK, fameResponse{Total: total})
 }
@@ -496,11 +552,16 @@ func (s *Server) handlePutFame(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.mu.Unlock()
+	if !s.checkGenerationLocked(w, r) {
+		return
+	}
 	s.fameTotal = total
 	if err := s.saveLocked(); err != nil {
+		s.setGenerationHeader(w)
 		writeSaveError(w, err)
 		return
 	}
+	s.setGenerationHeader(w)
 	writeJSON(w, http.StatusOK, fameResponse{Total: s.fameTotal})
 }
 
@@ -514,6 +575,7 @@ func (s *Server) handleGetDate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	date := s.currentDate
+	s.setGenerationHeader(w)
 	unlock()
 	writeJSON(w, http.StatusOK, dateResponse{Date: date})
 }
@@ -548,11 +610,16 @@ func (s *Server) handlePutDate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.mu.Unlock()
+	if !s.checkGenerationLocked(w, r) {
+		return
+	}
 	s.currentDate = date
 	if err := s.saveLocked(); err != nil {
+		s.setGenerationHeader(w)
 		writeSaveError(w, err)
 		return
 	}
+	s.setGenerationHeader(w)
 	writeJSON(w, http.StatusOK, dateResponse{Date: s.currentDate})
 }
 
@@ -563,6 +630,7 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 	}
 	st := s.currentState()
 	st.Quests = cloneQuests(s.quests)
+	s.setGenerationHeader(w)
 	unlock()
 
 	// Compact JSON keeps the backup file small.

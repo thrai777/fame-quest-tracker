@@ -23,9 +23,14 @@ const stateVersion = 2
 // state is the whole persisted document: the data file on disk,
 // the database row, and the export payload share this exact shape.
 // CurrentDate is the in-game date ("month/day", empty when unset)
-// that deadline alerts are measured against. Generation is kept
-// only so documents written while imports bumped it still decode;
-// it no longer changes.
+// that deadline alerts are measured against. Generation identifies
+// one incarnation of the whole state: this version never changes
+// it, but an older version's import (still possible while it
+// serves during a rollout) or a manual restore replaces the state
+// with a different generation, and mutations from screens loaded
+// before the replacement are then rejected by generation check
+// (see checkGenerationLocked) instead of being applied by quest
+// id alone.
 type state struct {
 	Version     int            `json:"version"`
 	FameTotal   int            `json:"fameTotal"`

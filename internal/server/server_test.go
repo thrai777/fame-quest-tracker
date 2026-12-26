@@ -357,3 +357,86 @@ func TestCreateQuestOversizedBody(t *testing.T) {
 		t.Fatalf("expected 400, got %d", rec.Code)
 	}
 }
+
+func requestWithGeneration(t *testing.T, s *Server, method, path, body, generation string) *httptest.ResponseRecorder {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	if generation != "" {
+		req.Header.Set(generationHeader, generation)
+	}
+	s.Handler().ServeHTTP(rec, req)
+	return rec
+}
+
+// TestGenerationCheckOnMutations covers the stale-screen guard:
+// responses report the state generation, mutations echoing a
+// different generation (a screen loaded before the whole state
+// was replaced, e.g. by an older version's import during a
+// rollout) are rejected with 409 and change nothing, and a
+// missing header keeps plain curl calls working.
+func TestGenerationCheckOnMutations(t *testing.T) {
+	s := New(domain.SeedQuests())
+	s.generation = 7
+	target := domain.SeedQuests()[0]
+
+	rec := requestWithGeneration(t, s, http.MethodGet, "/api/quests", "", "")
+	if got := rec.Header().Get(generationHeader); got != "7" {
+		t.Errorf("list generation header = %q; want 7", got)
+	}
+
+	// Matching generation: applied, and the response reports it.
+	rec = requestWithGeneration(t, s, http.MethodPatch, "/api/quests/"+target.ID,
+		`{"status":"completed"}`, "7")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("matching generation: expected 200, got %d", rec.Code)
+	}
+	if got := rec.Header().Get(generationHeader); got != "7" {
+		t.Errorf("patch generation header = %q; want 7", got)
+	}
+
+	// Stale generation: every mutation is a 409 and changes nothing.
+	stale := []struct{ method, path, body string }{
+		{http.MethodPatch, "/api/quests/" + target.ID, `{"status":"failed"}`},
+		{http.MethodPost, "/api/quests", `{"name":"置換前の画面から"}`},
+		{http.MethodPut, "/api/fame", `{"total":1}`},
+		{http.MethodPut, "/api/date", `{"date":"1/1"}`},
+	}
+	for _, c := range stale {
+		rec = requestWithGeneration(t, s, c.method, c.path, c.body, "6")
+		if rec.Code != http.StatusConflict {
+			t.Errorf("%s %s with stale generation: expected 409, got %d",
+				c.method, c.path, rec.Code)
+		}
+		if got := rec.Header().Get(generationHeader); got != "7" {
+			t.Errorf("%s %s stale response generation = %q; want 7",
+				c.method, c.path, got)
+		}
+	}
+	if s.quests[0].Status != domain.StatusCompleted {
+		t.Errorf("stale patch must not apply: status = %q", s.quests[0].Status)
+	}
+	if len(s.quests) != len(domain.SeedQuests()) {
+		t.Errorf("stale create must not add a quest")
+	}
+	if s.fameTotal != domain.SeedFameTotal {
+		t.Errorf("stale fame PUT must not apply: total = %d", s.fameTotal)
+	}
+	if s.currentDate != domain.SeedCurrentDate {
+		t.Errorf("stale date PUT must not apply: date = %q", s.currentDate)
+	}
+
+	// Malformed header: 400.
+	rec = requestWithGeneration(t, s, http.MethodPatch, "/api/quests/"+target.ID,
+		`{"status":"failed"}`, "not-a-number")
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("malformed generation: expected 400, got %d", rec.Code)
+	}
+
+	// Missing header: accepted (curl compatibility).
+	rec = requestWithGeneration(t, s, http.MethodPatch, "/api/quests/"+target.ID,
+		`{"status":"in_progress"}`, "")
+	if rec.Code != http.StatusOK {
+		t.Errorf("missing generation: expected 200, got %d", rec.Code)
+	}
+}
