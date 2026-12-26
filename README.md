@@ -111,6 +111,15 @@ go vet ./...
 go test -race ./...
 ```
 
+E2Eテスト（Playwright）は、ローカルモード（認証なし・ファイル保存）のGoサーバーとビルド済みフロントを自動起動し、実ブラウザで主要フロー（一覧表示、クエスト追加、状態変更、名声入力、納品カウンタ、期日アラート）を確認します。データファイルは一時ディレクトリに作るため開発データには触れません（ポート18080と4173を使います）。
+
+```bash
+cd web
+npm ci
+npx playwright install chromium   # 初回のみ
+npm run test:e2e
+```
+
 ## ロードマップ
 
 - [x] v0.0 プロジェクト雛形（ヘルスチェック＋クエスト一覧API）
@@ -123,6 +132,7 @@ go test -race ./...
 - [x] 保存層のPostgres対応（sqlc＋goose、履歴テーブル）
 - [x] デプロイ準備（フロント同梱＋Googleログイン＋Dockerfile）
 - [x] Cloud Run + Neon へ公開（v0.1）
+- [x] Playwright E2Eテスト（主要フロー、CIでも実行）
 - [ ] 独自ドメイン（v0.2）
 
 ## 依存関係の更新ルール
