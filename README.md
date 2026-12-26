@@ -61,7 +61,7 @@ npm run dev   # http://localhost:5173
 
 データの保存先は2通りある。
 
-- **Postgres**（環境変数 `FQT_DATABASE_URL` を設定した場合。Neon のプール用接続文字列を想定）: 状態JSONを `app_state` テーブルの jsonb 1行に保存する。スキーマは goose のマイグレーション（`internal/server/migrations/`）で起動時に適用され、クエリは sqlc（`sqlc.yaml`、`go tool sqlc generate` で再生成）で生成する。保存のたびに置き換え前の状態が `state_history` テーブルへ退避され（直近200件）、インポート前の状態も理由 `import` で残る。サーバーは状態をメモリに保持して書き戻すが、バージョン列による楽観的ロックで、改訂切替中に新旧インスタンスが重なっても古い状態で上書きしない（競合した側は再読込して 409 を返す）。競合自体を避けるため、Cloud Run では最大インスタンス数1での運用を推奨する。
+- **Postgres**（環境変数 `FQT_DATABASE_URL` を設定した場合。Neon の直接接続文字列を想定。プール接続が使えない理由は「デプロイ」節を参照）: 状態JSONを `app_state` テーブルの jsonb 1行に保存する。スキーマは goose のマイグレーション（`internal/server/migrations/`）で起動時に適用され、クエリは sqlc（`sqlc.yaml`、`go tool sqlc generate` で再生成）で生成する。保存のたびに置き換え前の状態が `state_history` テーブルへ退避され（直近200件）、インポート前の状態も理由 `import` で残る。サーバーは状態をメモリに保持して書き戻すが、バージョン列による楽観的ロックで、改訂切替中に新旧インスタンスが重なっても古い状態で上書きしない（競合した側は再読込して 409 を返す）。競合自体を避けるため、Cloud Run では最大インスタンス数1での運用を推奨する。
 - **JSONファイル**（デフォルト。`data/quests.json`、環境変数 `FQT_DATA_FILE` で変更可）: ファイルが無ければ初期データで作成され、変更のたびに原子的に書き換えられる。壊れたファイルは上書きせず起動エラーになる。置き換え前の状態は `data/quests.json.bak` に退避される。
 
 インポートはフォーマットバージョンと必須項目（`fameTotal` / `quests`）を検証し、欠けたファイルでは置き換えない。インポートのたびに状態の世代（`X-State-Generation` ヘッダー）が進み、古い世代からの変更は 409 で拒否される。
@@ -92,7 +92,9 @@ Google Cloud 側では OAuth クライアント（ウェブアプリケーショ
 docker build -t fame-quest-tracker .
 ```
 
-Cloud Run の想定設定: リージョン `asia-northeast1`、min-instances 0、**max-instances 1**、未認証アクセス許可（アプリ側のGoogleログインで守る）。環境変数は `FQT_DATABASE_URL`（Neonのプール用接続文字列）と上記の認証4点で、シークレット類は Secret Manager 経由が望ましい。
+Cloud Run の想定設定: リージョン `asia-northeast1`、min-instances 0、**max-instances 1**、未認証アクセス許可（アプリ側のGoogleログインで守る）。環境変数は `FQT_DATABASE_URL` と上記の認証4点で、シークレット類は Secret Manager 経由が望ましい。
+
+Neon の接続文字列は**プール用ではなく直接接続**（ホスト名に `-pooler` が付かない方）を使うこと。プール接続（PgBouncer のトランザクションモード）では pgx の prepared statement が衝突して起動に失敗する（`prepared statement name is already in use`）。`default_query_exec_mode=simple_protocol` で回避すると今度は jsonb カラムへの `[]byte` 投入が bytea リテラル化されて壊れるため、現状は直接接続が前提。接続プールは最大2本なので直接接続で問題ない。なお Neon に東京リージョンは無く、最寄りはシンガポール（`ap-southeast-1`）。状態はメモリ保持＋保存時のみ書き込む作りなので、往復遅延の影響はほぼない。
 
 ## テスト
 
@@ -111,7 +113,7 @@ go test -race ./...
 - [x] 期日アラート（ゲーム内日付の手入力＋残り日数の色分け・並び替え）
 - [x] 保存層のPostgres対応（sqlc＋goose、履歴テーブル）
 - [x] デプロイ準備（フロント同梱＋Googleログイン＋Dockerfile）
-- [ ] Cloud Run + Neon へ公開（v0.1）
+- [x] Cloud Run + Neon へ公開（v0.1）
 - [ ] 独自ドメイン（v0.2）
 
 ## 依存関係の更新ルール
