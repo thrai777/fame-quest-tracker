@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"time"
@@ -69,14 +70,24 @@ func main() {
 		log.Print("authentication disabled (local development)")
 	}
 
+	// FQT_BIND_HOST で待受ホストを限定できる（E2Eテストでは
+	// 127.0.0.1 を指定する）。未設定なら全インターフェースで
+	// 待ち受ける（Cloud Run等の通常起動は今までどおり）。
+	addr := listenAddr(os.Getenv("FQT_BIND_HOST"), port)
 	srv := &http.Server{
-		Addr:              ":" + port,
+		Addr:              addr,
 		Handler:           api.Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
-	log.Printf("fame-quest-tracker listening on :%s", port)
+	log.Printf("fame-quest-tracker listening on %s", addr)
 	if err := srv.ListenAndServe(); err != nil {
 		log.Fatalf("server error: %v", err)
 	}
+}
+
+// listenAddr returns the TCP listen address for the given bind host
+// and port. An empty host listens on all interfaces.
+func listenAddr(host, port string) string {
+	return net.JoinHostPort(host, port)
 }
