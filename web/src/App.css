@@ -255,3 +255,47 @@ header h1 {
   color: #b00020;
   font-weight: 700;
 }
+
+.quest-form {
+  margin-top: 16px;
+  padding: 12px 16px;
+  border: 1px solid #ddd;
+  border-radius: 8px;
+  background: #fafafa;
+}
+
+.quest-form h2 {
+  font-size: 1rem;
+  margin: 0 0 8px;
+}
+
+.quest-form-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin-bottom: 8px;
+  font-size: 0.9rem;
+}
+
+.quest-form-fields label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.quest-form-fields input[type='text'],
+.quest-form-fields input[type='number'] {
+  padding: 4px 6px;
+  border: 1px solid #ccc;
+  border-radius: 6px;
+  font: inherit;
+}
+
+.quest-form-fields input[aria-invalid='true'] {
+  border-color: #b00020;
+}
+
+.data-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}

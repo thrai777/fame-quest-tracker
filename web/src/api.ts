@@ -73,6 +73,39 @@ async function patchQuest(id: string, patch: QuestPatch): Promise<Quest> {
   return (await res.json()) as Quest
 }
 
+export interface NewQuest {
+  name: string
+  points: number
+  route: string
+  deadline?: string
+  note?: string
+  delivery?: { item: string; required: number }
+}
+
+// クエストを新規作成する。id と status（未受注）はサーバーが付ける。
+export async function createQuest(input: NewQuest): Promise<Quest> {
+  const res = await fetch('/api/quests', {
+    method: 'POST',
+    headers: authHeaders(),
+    body: JSON.stringify(input),
+  })
+  redirectToLoginIfUnauthorized(res)
+  if (res.status === 409) {
+    throw new ConflictError()
+  }
+  if (!res.ok) {
+    // サーバーのエラーメッセージ（バリデーション理由）をそのまま出す
+    const data = (await res.json().catch(() => null)) as {
+      error?: string
+    } | null
+    throw new Error(
+      data?.error ?? `クエストの作成に失敗しました (HTTP ${res.status})`,
+    )
+  }
+  noteGeneration(res)
+  return (await res.json()) as Quest
+}
+
 export function updateQuestStatus(
   id: string,
   status: QuestStatus,

@@ -237,3 +237,137 @@ func TestConcurrentListAndUpdate(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func postQuest(t *testing.T, s *Server, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/quests", strings.NewReader(body))
+	s.Handler().ServeHTTP(rec, req)
+	return rec
+}
+
+func TestCreateQuest(t *testing.T) {
+	s := New(domain.SeedQuests())
+	rec := postQuest(t, s, `{"name":"新しい人助け","points":150,"route":"カイ編","deadline":"10/5","note":"メモ"}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected 201, got %d: %s", rec.Code, rec.Body)
+	}
+	var created domain.Quest
+	if err := json.NewDecoder(rec.Body).Decode(&created); err != nil {
+		t.Fatalf("decode created quest: %v", err)
+	}
+	if !questIDPattern.MatchString(created.ID) {
+		t.Errorf("created id %q does not match the id pattern", created.ID)
+	}
+	if created.Name != "新しい人助け" || created.Points != 150 ||
+		created.Route != "カイ編" || created.Deadline != "10/5" ||
+		created.Note != "メモ" {
+		t.Errorf("unexpected created quest: %+v", created)
+	}
+	if created.Status != domain.StatusNotAccepted {
+		t.Errorf("expected status not_accepted, got %q", created.Status)
+	}
+	if created.Delivery != nil {
+		t.Errorf("expected no delivery, got %+v", created.Delivery)
+	}
+
+	// The new quest is visible in the list endpoint too.
+	rec = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/quests", nil)
+	s.Handler().ServeHTTP(rec, req)
+	var quests []domain.Quest
+	if err := json.NewDecoder(rec.Body).Decode(&quests); err != nil {
+		t.Fatalf("decode quests response: %v", err)
+	}
+	if len(quests) != len(domain.SeedQuests())+1 {
+		t.Fatalf("expected %d quests, got %d", len(domain.SeedQuests())+1, len(quests))
+	}
+	if quests[len(quests)-1].ID != created.ID {
+		t.Errorf("created quest not at the end of the list: %+v", quests[len(quests)-1])
+	}
+}
+
+func TestCreateQuestMinimal(t *testing.T) {
+	s := New(domain.SeedQuests())
+	rec := postQuest(t, s, `{"name":"最小"}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected 201, got %d: %s", rec.Code, rec.Body)
+	}
+	var created domain.Quest
+	if err := json.NewDecoder(rec.Body).Decode(&created); err != nil {
+		t.Fatalf("decode created quest: %v", err)
+	}
+	if created.Points != 0 || created.Route != "" || created.Deadline != "" {
+		t.Errorf("expected zero defaults, got %+v", created)
+	}
+}
+
+func TestCreateQuestDelivery(t *testing.T) {
+	s := New(domain.SeedQuests())
+	rec := postQuest(t, s, `{"name":"納入","delivery":{"item":"野菜","required":30}}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected 201, got %d: %s", rec.Code, rec.Body)
+	}
+	var created domain.Quest
+	if err := json.NewDecoder(rec.Body).Decode(&created); err != nil {
+		t.Fatalf("decode created quest: %v", err)
+	}
+	if created.Delivery == nil || created.Delivery.Item != "野菜" ||
+		created.Delivery.Required != 30 || created.Delivery.Collected != 0 {
+		t.Errorf("unexpected delivery: %+v", created.Delivery)
+	}
+}
+
+func TestCreateQuestInvalid(t *testing.T) {
+	cases := map[string]string{
+		"missing name":           `{"points":100}`,
+		"empty name":             `{"name":""}`,
+		"null name":              `{"name":null}`,
+		"negative points":        `{"name":"x","points":-1}`,
+		"invalid deadline":       `{"name":"x","deadline":"13/1"}`,
+		"free-form deadline":     `{"name":"x","deadline":"未定"}`,
+		"unknown field":          `{"name":"x","status":"completed"}`,
+		"client id":              `{"name":"x","id":"my-id"}`,
+		"delivery no item":       `{"name":"x","delivery":{"required":3}}`,
+		"delivery empty item":    `{"name":"x","delivery":{"item":"","required":3}}`,
+		"delivery required zero": `{"name":"x","delivery":{"item":"野菜","required":0}}`,
+		"delivery collected":     `{"name":"x","delivery":{"item":"野菜","required":3,"collected":1}}`,
+		"not json":               `not json`,
+	}
+	for name, body := range cases {
+		t.Run(name, func(t *testing.T) {
+			s := New(domain.SeedQuests())
+			rec := postQuest(t, s, body)
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("expected 400, got %d: %s", rec.Code, rec.Body)
+			}
+			if len(s.quests) != len(domain.SeedQuests()) {
+				t.Errorf("invalid create must not add a quest")
+			}
+		})
+	}
+}
+
+func TestCreateQuestGenerationMismatch(t *testing.T) {
+	s := New(domain.SeedQuests())
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/quests",
+		strings.NewReader(`{"name":"新しい人助け"}`))
+	req.Header.Set(headerStateGeneration, "999")
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409, got %d: %s", rec.Code, rec.Body)
+	}
+	if len(s.quests) != len(domain.SeedQuests()) {
+		t.Errorf("generation-mismatched create must not add a quest")
+	}
+}
+
+func TestCreateQuestOversizedBody(t *testing.T) {
+	s := New(domain.SeedQuests())
+	body := `{"name":"` + strings.Repeat("x", maxPatchBodyBytes) + `"}`
+	rec := postQuest(t, s, body)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d", rec.Code)
+	}
+}

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import './App.css'
 import {
   ConflictError,
+  createQuest,
   currentGeneration,
   fetchCurrentDate,
   fetchFameTotal,
@@ -133,6 +134,172 @@ function QuestCard({
         onDeliveryChange={onDeliveryChange}
       />
     </li>
+  )
+}
+
+interface QuestFormProps {
+  onCreate: (quest: Quest) => void
+  onConflict: () => void
+}
+
+// クエスト追加フォーム。名前だけ必須で、納品はチェックしたときだけ
+// 品目と必要数を送る。作成できたら入力を空に戻す。
+function QuestForm({ onCreate, onConflict }: QuestFormProps) {
+  const [name, setName] = useState('')
+  const [points, setPoints] = useState('')
+  const [route, setRoute] = useState('')
+  const [deadline, setDeadline] = useState('')
+  const [note, setNote] = useState('')
+  const [withDelivery, setWithDelivery] = useState(false)
+  const [deliveryItem, setDeliveryItem] = useState('')
+  const [deliveryRequired, setDeliveryRequired] = useState('')
+  const [submitting, setSubmitting] = useState(false)
+  const [formError, setFormError] = useState<string | null>(null)
+
+  const deadlineInvalid = deadline !== '' && parseGameDate(deadline) === null
+  const canSubmit =
+    name.trim() !== '' &&
+    !deadlineInvalid &&
+    (!withDelivery ||
+      (deliveryItem.trim() !== '' && Number(deliveryRequired) >= 1)) &&
+    !submitting
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!canSubmit) return
+    setSubmitting(true)
+    setFormError(null)
+    try {
+      const created = await createQuest({
+        name: name.trim(),
+        points: Number(points) || 0,
+        route: route.trim(),
+        ...(deadline !== '' ? { deadline } : {}),
+        ...(note.trim() !== '' ? { note: note.trim() } : {}),
+        ...(withDelivery
+          ? {
+              delivery: {
+                item: deliveryItem.trim(),
+                required: Number(deliveryRequired),
+              },
+            }
+          : {}),
+      })
+      onCreate(created)
+      setName('')
+      setPoints('')
+      setDeadline('')
+      setNote('')
+      setWithDelivery(false)
+      setDeliveryItem('')
+      setDeliveryRequired('')
+    } catch (err: unknown) {
+      if (err instanceof ConflictError) {
+        onConflict()
+        setFormError('データが更新されていたため再読み込みしました')
+      } else {
+        setFormError(
+          err instanceof Error ? err.message : 'クエストの作成に失敗しました',
+        )
+      }
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  return (
+    <form className="quest-form" onSubmit={(e) => void handleSubmit(e)}>
+      <h2>クエストを追加</h2>
+      <div className="quest-form-fields">
+        <label>
+          名前
+          <input
+            type="text"
+            value={name}
+            required
+            placeholder="永遠の愛の花束"
+            onChange={(e) => setName(e.target.value)}
+          />
+        </label>
+        <label>
+          ポイント
+          <input
+            type="number"
+            min={0}
+            step={10}
+            value={points}
+            placeholder="130"
+            onChange={(e) => setPoints(e.target.value)}
+          />
+        </label>
+        <label>
+          ルート
+          <input
+            type="text"
+            value={route}
+            placeholder="カイ編"
+            onChange={(e) => setRoute(e.target.value)}
+          />
+        </label>
+        <label>
+          期日
+          <input
+            type="text"
+            inputMode="numeric"
+            value={deadline}
+            placeholder="9/1"
+            aria-invalid={deadlineInvalid}
+            onChange={(e) => setDeadline(e.target.value)}
+          />
+        </label>
+        <label>
+          メモ
+          <input
+            type="text"
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+          />
+        </label>
+        <label className="quest-form-delivery-toggle">
+          <input
+            type="checkbox"
+            checked={withDelivery}
+            onChange={(e) => setWithDelivery(e.target.checked)}
+          />
+          納品クエスト
+        </label>
+        {withDelivery && (
+          <>
+            <label>
+              納品物
+              <input
+                type="text"
+                value={deliveryItem}
+                placeholder="野菜"
+                onChange={(e) => setDeliveryItem(e.target.value)}
+              />
+            </label>
+            <label>
+              必要数
+              <input
+                type="number"
+                min={1}
+                value={deliveryRequired}
+                placeholder="30"
+                onChange={(e) => setDeliveryRequired(e.target.value)}
+              />
+            </label>
+          </>
+        )}
+      </div>
+      {deadlineInvalid && (
+        <p className="date-hint">期日は「月/日」の形式で入力してください</p>
+      )}
+      {formError && <p className="error">{formError}</p>}
+      <button type="submit" className="data-button" disabled={!canSubmit}>
+        {submitting ? '追加中…' : '追加'}
+      </button>
+    </form>
   )
 }
 
@@ -512,6 +679,12 @@ export default function App() {
           </p>
         )}
         {updateError && <p className="error">{updateError}</p>}
+        {!loading && !error && (
+          <QuestForm
+            onCreate={(quest) => setQuests((prev) => [...prev, quest])}
+            onConflict={handleConflict}
+          />
+        )}
         {!loading && !error && (
           <ul className="quest-list">
             {sortedQuests.map(({ quest: q, days }) => (

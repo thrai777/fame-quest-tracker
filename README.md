@@ -51,6 +51,7 @@ npm run dev   # http://localhost:5173
 |---|---|---|
 | GET | `/health` | ヘルスチェック |
 | GET | `/api/quests` | クエスト一覧 |
+| POST | `/api/quests` | クエスト追加（ボディ: `{"name": "永遠の愛の花束", "points": 130, "route": "カイ編", "deadline": "9/1", "note": "リナリアが必要"}`、納品は `"delivery": {"item": "野菜", "required": 30}`。`name` のみ必須で、id はサーバーが生成し、状態は未受注で始まる。201 で作成したクエストを返す） |
 | PATCH | `/api/quests/{id}` | クエストの状態・納品個数の変更（ボディ: `{"status": "completed"}`、`{"collected": 17}`、または差分 `{"collectedDelta": 1}`） |
 | GET | `/api/fame` | 名声合計ptの取得 |
 | PUT | `/api/fame` | 名声合計ptの設定（ボディ: `{"total": 4870}`） |
@@ -66,7 +67,7 @@ npm run dev   # http://localhost:5173
 
 インポートはフォーマットバージョンと必須項目（`fameTotal` / `quests`）を検証し、欠けたファイルでは置き換えない。インポートのたびに状態の世代（`X-State-Generation` ヘッダー）が進み、古い世代からの変更は 409 で拒否される。
 
-PATCH・PUT（名声合計／ゲーム内日付）はボディ上限 4KB（末尾の空白も含めて判定）。
+クエスト追加・PATCH・PUT（名声合計／ゲーム内日付）はボディ上限 4KB（末尾の空白も含めて判定）。
 
 ## 認証（Googleログイン）
 
@@ -106,7 +107,8 @@ go test -race ./...
 ## ロードマップ
 
 - [x] v0.0 プロジェクト雛形（ヘルスチェック＋クエスト一覧API）
-- [x] クエストの状態変更API（追加APIは今後）
+- [x] クエストの状態変更API
+- [x] クエスト追加API＋追加フォーム
 - [x] Reactフロント（一覧画面・状態切り替え）
 - [x] 納品カウンタと名声レベル計算
 - [x] JSONファイルへの永続化とエクスポート／インポート

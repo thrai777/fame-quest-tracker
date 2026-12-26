@@ -3,12 +3,15 @@ package server
 
 import (
 	"bytes"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"log"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/thrai777/fame-quest-tracker/internal/domain"
@@ -99,6 +102,7 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", s.handleHealth)
 	mux.HandleFunc("GET /api/quests", s.handleListQuests)
+	mux.HandleFunc("POST /api/quests", s.handleCreateQuest)
 	mux.HandleFunc("PATCH /api/quests/{id}", s.handleUpdateQuest)
 	mux.HandleFunc("GET /api/fame", s.handleGetFame)
 	mux.HandleFunc("PUT /api/fame", s.handlePutFame)
@@ -202,6 +206,133 @@ func (s *Server) handleListQuests(w http.ResponseWriter, r *http.Request) {
 	s.setGenerationHeader(w)
 	s.mu.RUnlock()
 	writeJSON(w, http.StatusOK, quests)
+}
+
+// createQuestRequest is the body of POST /api/quests. Pointer
+// fields distinguish a missing or null value from a present zero
+// value: name is required, the rest default to zero/empty. The id
+// and status are assigned by the server (a fresh quest starts as
+// not_accepted), and a delivery starts at collected 0, so none of
+// them are accepted from the client.
+type createQuestRequest struct {
+	Name     *string `json:"name"`
+	Points   *int    `json:"points"`
+	Route    *string `json:"route"`
+	Deadline *string `json:"deadline"`
+	Note     *string `json:"note"`
+	Delivery *struct {
+		Item     *string `json:"item"`
+		Required *int    `json:"required"`
+	} `json:"delivery"`
+}
+
+// newQuestID returns a random quest id ("q-" plus 16 hex digits)
+// that satisfies questIDPattern. Callers check it against the
+// existing ids; 64 random bits make a collision practically
+// impossible, but the check keeps the invariant exact.
+func newQuestID() (string, error) {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return "q-" + hex.EncodeToString(b[:]), nil
+}
+
+func (s *Server) handleCreateQuest(w http.ResponseWriter, r *http.Request) {
+	body, ok := readBodyLimited(w, r, maxPatchBodyBytes)
+	if !ok {
+		return
+	}
+	var req createQuestRequest
+	if err := decodeStrictJSON(body, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "リクエストボディが不正です")
+		return
+	}
+	if req.Name == nil || *req.Name == "" {
+		writeError(w, http.StatusBadRequest, "name が必要です")
+		return
+	}
+	quest := domain.Quest{
+		Name:   *req.Name,
+		Status: domain.StatusNotAccepted,
+	}
+	if req.Points != nil {
+		if *req.Points < 0 {
+			writeError(w, http.StatusBadRequest, "points が不正です")
+			return
+		}
+		quest.Points = *req.Points
+	}
+	if req.Route != nil {
+		quest.Route = *req.Route
+	}
+	if req.Note != nil {
+		quest.Note = *req.Note
+	}
+	if req.Deadline != nil && *req.Deadline != "" {
+		d, valid := domain.ParseGameDate(*req.Deadline)
+		if !valid {
+			writeError(w, http.StatusBadRequest, "deadline が不正です（例: 9/1）")
+			return
+		}
+		quest.Deadline = d.String()
+	}
+	if req.Delivery != nil {
+		if req.Delivery.Item == nil || *req.Delivery.Item == "" ||
+			req.Delivery.Required == nil || *req.Delivery.Required < 1 {
+			writeError(w, http.StatusBadRequest, "delivery が不正です")
+			return
+		}
+		quest.Delivery = &domain.Delivery{
+			Item:     *req.Delivery.Item,
+			Required: *req.Delivery.Required,
+		}
+	}
+	// Postgres jsonb cannot store NUL characters; reject them
+	// here (400) instead of failing the save (500), as import does.
+	for _, field := range []string{quest.Name, quest.Route, quest.Note} {
+		if strings.ContainsRune(field, '\x00') {
+			writeError(w, http.StatusBadRequest, "制御文字 (NUL) は使えません")
+			return
+		}
+	}
+	if quest.Delivery != nil && strings.ContainsRune(quest.Delivery.Item, '\x00') {
+		writeError(w, http.StatusBadRequest, "制御文字 (NUL) は使えません")
+		return
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.generationMatches(r) {
+		writeError(w, http.StatusConflict, "データが更新されています。再読み込みしてください")
+		return
+	}
+	for {
+		id, err := newQuestID()
+		if err != nil {
+			log.Printf("クエストidの生成に失敗しました: %v", err)
+			writeError(w, http.StatusInternalServerError, "クエストの作成に失敗しました")
+			return
+		}
+		taken := false
+		for _, q := range s.quests {
+			if q.ID == id {
+				taken = true
+				break
+			}
+		}
+		if !taken {
+			quest.ID = id
+			break
+		}
+	}
+	s.quests = append(s.quests, quest)
+	if err := s.saveLocked(); err != nil {
+		writeSaveError(w, err)
+		return
+	}
+	s.setGenerationHeader(w)
+	writeJSON(w, http.StatusCreated, quest)
 }
 
 // updateQuestRequest is the body of PATCH /api/quests/{id}.
