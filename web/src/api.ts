@@ -10,6 +10,7 @@ export class ConflictError extends Error {
 export async function fetchQuests(signal?: AbortSignal): Promise<Quest[]> {
   const res = await fetch('/api/quests', { signal })
   redirectToLoginIfUnauthorized(res)
+  noteGeneration(res)
   if (!res.ok) {
     throw new Error(`クエストの取得に失敗しました (HTTP ${res.status})`)
   }
@@ -28,6 +29,27 @@ function authHeaders(): Record<string, string> {
   return { 'Content-Type': 'application/json' }
 }
 
+// 状態の世代（X-State-Generation）。全データが置き換わった
+// （旧版のインポートや手動復元）あとに、置換前の画面からの
+// 変更をサーバーが409で弾けるよう、応答で受け取った値を覚えて
+// 変更系リクエストに付ける。409後の再取得で新しい値に更新される。
+let stateGeneration: number | null = null
+
+function noteGeneration(res: Response): void {
+  const value = res.headers.get('X-State-Generation')
+  if (value === null) return
+  const parsed = Number(value)
+  if (Number.isInteger(parsed)) stateGeneration = parsed
+}
+
+function mutationHeaders(): Record<string, string> {
+  const headers = authHeaders()
+  if (stateGeneration !== null) {
+    headers['X-State-Generation'] = String(stateGeneration)
+  }
+  return headers
+}
+
 export function redirectToLoginIfUnauthorized(res: Response): void {
   if (res.status === 401) {
     window.location.href = '/auth/login'
@@ -37,10 +59,11 @@ export function redirectToLoginIfUnauthorized(res: Response): void {
 async function patchQuest(id: string, patch: QuestPatch): Promise<Quest> {
   const res = await fetch(`/api/quests/${encodeURIComponent(id)}`, {
     method: 'PATCH',
-    headers: authHeaders(),
+    headers: mutationHeaders(),
     body: JSON.stringify(patch),
   })
   redirectToLoginIfUnauthorized(res)
+  noteGeneration(res)
   if (res.status === 409) {
     throw new ConflictError()
   }
@@ -57,16 +80,20 @@ export interface NewQuest {
   deadline?: string
   note?: string
   delivery?: { item: string; required: number }
+  // 結果不明の作成を再送しても重複しないよう、同じ送信内容には
+  // 同じキーを付ける（サーバーがキーからidを導出する）
+  idempotencyKey?: string
 }
 
 // クエストを新規作成する。id と status（未受注）はサーバーが付ける。
 export async function createQuest(input: NewQuest): Promise<Quest> {
   const res = await fetch('/api/quests', {
     method: 'POST',
-    headers: authHeaders(),
+    headers: mutationHeaders(),
     body: JSON.stringify(input),
   })
   redirectToLoginIfUnauthorized(res)
+  noteGeneration(res)
   if (res.status === 409) {
     throw new ConflictError()
   }
@@ -108,6 +135,7 @@ export function updateQuestCollectedDelta(
 export async function fetchFameTotal(): Promise<number> {
   const res = await fetch('/api/fame')
   redirectToLoginIfUnauthorized(res)
+  noteGeneration(res)
   if (!res.ok) {
     throw new Error(`名声合計の取得に失敗しました (HTTP ${res.status})`)
   }
@@ -118,10 +146,11 @@ export async function fetchFameTotal(): Promise<number> {
 export async function updateFameTotal(total: number): Promise<void> {
   const res = await fetch('/api/fame', {
     method: 'PUT',
-    headers: authHeaders(),
+    headers: mutationHeaders(),
     body: JSON.stringify({ total }),
   })
   redirectToLoginIfUnauthorized(res)
+  noteGeneration(res)
   if (res.status === 409) {
     throw new ConflictError()
   }
@@ -133,6 +162,7 @@ export async function updateFameTotal(total: number): Promise<void> {
 export async function fetchCurrentDate(): Promise<string> {
   const res = await fetch('/api/date')
   redirectToLoginIfUnauthorized(res)
+  noteGeneration(res)
   if (!res.ok) {
     throw new Error(`ゲーム内日付の取得に失敗しました (HTTP ${res.status})`)
   }
@@ -143,10 +173,11 @@ export async function fetchCurrentDate(): Promise<string> {
 export async function updateCurrentDate(date: string): Promise<void> {
   const res = await fetch('/api/date', {
     method: 'PUT',
-    headers: authHeaders(),
+    headers: mutationHeaders(),
     body: JSON.stringify({ date }),
   })
   redirectToLoginIfUnauthorized(res)
+  noteGeneration(res)
   if (res.status === 409) {
     throw new ConflictError()
   }

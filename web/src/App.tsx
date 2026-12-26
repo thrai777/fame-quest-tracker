@@ -153,6 +153,19 @@ function QuestForm({ onCreate, onConflict }: QuestFormProps) {
   const [deliveryRequired, setDeliveryRequired] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [formError, setFormError] = useState<string | null>(null)
+  // 結果不明のまま失敗した送信を、同じ内容で再送するときに
+  // 同じ冪等キーを使うための控え。内容が変われば新しいキーにする
+  const pendingKeyRef = useRef<{ key: string; payload: string } | null>(null)
+  // 成功時のリセット判定で「送信中に納品欄が編集されたか」を
+  // 見るため、最新の入力を控えておく
+  const latestDeliveryRef = useRef({
+    withDelivery,
+    deliveryItem,
+    deliveryRequired,
+  })
+  useEffect(() => {
+    latestDeliveryRef.current = { withDelivery, deliveryItem, deliveryRequired }
+  })
 
   const deadlineInvalid = deadline !== '' && parseGameDate(deadline) === null
   const canSubmit =
@@ -177,24 +190,35 @@ function QuestForm({ onCreate, onConflict }: QuestFormProps) {
       deliveryItem,
       deliveryRequired,
     }
+    const payload = {
+      name: name.trim(),
+      points: Number(points) || 0,
+      route: route.trim(),
+      ...(deadline !== '' ? { deadline } : {}),
+      ...(note.trim() !== '' ? { note: note.trim() } : {}),
+      ...(withDelivery
+        ? {
+            delivery: {
+              item: deliveryItem.trim(),
+              required: Number(deliveryRequired),
+            },
+          }
+        : {}),
+    }
+    // 同じ内容の再送では同じ冪等キーを使い、サーバー側で
+    // 重複作成にならないようにする
+    const payloadJson = JSON.stringify(payload)
+    if (pendingKeyRef.current?.payload !== payloadJson) {
+      pendingKeyRef.current = { key: crypto.randomUUID(), payload: payloadJson }
+    }
     setSubmitting(true)
     setFormError(null)
     try {
       const created = await createQuest({
-        name: name.trim(),
-        points: Number(points) || 0,
-        route: route.trim(),
-        ...(deadline !== '' ? { deadline } : {}),
-        ...(note.trim() !== '' ? { note: note.trim() } : {}),
-        ...(withDelivery
-          ? {
-              delivery: {
-                item: deliveryItem.trim(),
-                required: Number(deliveryRequired),
-              },
-            }
-          : {}),
+        ...payload,
+        idempotencyKey: pendingKeyRef.current.key,
       })
+      pendingKeyRef.current = null
       onCreate(created)
       // 送信開始時から変わっていない欄だけ空に戻す（送信中に
       // 入力した次のクエストの内容は残す）
@@ -203,7 +227,16 @@ function QuestForm({ onCreate, onConflict }: QuestFormProps) {
       setRoute((v) => (v === submitted.route ? '' : v))
       setDeadline((v) => (v === submitted.deadline ? '' : v))
       setNote((v) => (v === submitted.note ? '' : v))
-      setWithDelivery((v) => (v === submitted.withDelivery ? false : v))
+      // 納品物・必要数が送信中に編集されていたら、トグルを
+      // 切って編集欄を隠さない
+      const latest = latestDeliveryRef.current
+      const deliveryUnchanged =
+        latest.withDelivery === submitted.withDelivery &&
+        latest.deliveryItem === submitted.deliveryItem &&
+        latest.deliveryRequired === submitted.deliveryRequired
+      setWithDelivery((v) =>
+        deliveryUnchanged && v === submitted.withDelivery ? false : v,
+      )
       setDeliveryItem((v) => (v === submitted.deliveryItem ? '' : v))
       setDeliveryRequired((v) => (v === submitted.deliveryRequired ? '' : v))
     } catch (err: unknown) {
@@ -338,6 +371,16 @@ export default function App() {
   // 保存リクエストの直列化用（古い値が後から届いて上書きしない）
   const fameSaveChainRef = useRef<Promise<void>>(Promise.resolve())
   const dateSaveChainRef = useRef<Promise<void>>(Promise.resolve())
+  // 競合（409）で再取得が始まったら進める。チェーンに積まれた
+  // 未送信の保存は、再取得前の古い入力なので送らずに捨てる
+  const fameSaveEpochRef = useRef(0)
+  const dateSaveEpochRef = useRef(0)
+  // 再取得の順序付け用。最後に始まった再取得だけを画面に反映する
+  const refreshSeqRef = useRef(0)
+  // 再取得の最中に作成が成功したら、そのクエストを再取得結果へ
+  // 合流させるための控え（再取得のスナップショットが作成前でも
+  // 画面から消えないように）
+  const pendingCreateCollectorsRef = useRef<Set<Quest[]>>(new Set())
 
   useEffect(() => {
     const controller = new AbortController()
@@ -392,23 +435,45 @@ export default function App() {
   // サーバーの最新状態を取り直す（競合時の復旧用）。
   const refreshFromServer = async () => {
     stateEpochRef.current += 1
-    const [data, total, date] = await Promise.all([
-      fetchQuests(),
-      fetchFameTotal(),
-      fetchCurrentDate(),
-    ])
-    setQuests(data)
-    setFameDirty(false)
-    setFameTotal(total)
-    setFameLoaded(true)
-    setFameUnavailable(false)
-    setDateDirty(false)
-    setCurrentDate(date)
-    setDateLoaded(true)
-    setDateUnavailable(false)
+    const seq = ++refreshSeqRef.current
+    const createdDuringRefresh: Quest[] = []
+    pendingCreateCollectorsRef.current.add(createdDuringRefresh)
+    try {
+      const [data, total, date] = await Promise.all([
+        fetchQuests(),
+        fetchFameTotal(),
+        fetchCurrentDate(),
+      ])
+      // 後から始まった再取得があるなら、そちらに任せて捨てる
+      if (seq !== refreshSeqRef.current) return
+      // 再取得中に作成できたクエストは、スナップショットに
+      // 入っていなくても画面に残す（入っていれば重複させない）
+      const knownIds = new Set(data.map((q) => q.id))
+      setQuests([
+        ...data,
+        ...createdDuringRefresh.filter((q) => !knownIds.has(q.id)),
+      ])
+      setFameDirty(false)
+      setFameTotal(total)
+      setFameLoaded(true)
+      setFameUnavailable(false)
+      setDateDirty(false)
+      setCurrentDate(date)
+      setDateLoaded(true)
+      setDateUnavailable(false)
+      // 再取得の最中に積まれた保存も、再取得前の入力なので捨てる
+      fameSaveEpochRef.current += 1
+      dateSaveEpochRef.current += 1
+    } finally {
+      pendingCreateCollectorsRef.current.delete(createdDuringRefresh)
+    }
   }
 
   const handleConflict = () => {
+    // チェーンに積まれた未送信の名声・日付保存は、競合前の
+    // 古い入力。再取得した値を上書きしないよう破棄する
+    fameSaveEpochRef.current += 1
+    dateSaveEpochRef.current += 1
     refreshFromServer()
       .then(() =>
         setDataMessage('データが更新されていたため再読み込みしました'),
@@ -429,8 +494,11 @@ export default function App() {
       // 値をここで固定し、前の保存が終わってから送る（古い値が
       // 後から届いて新しい値を上書きしない）
       const total = fameTotal
-      fameSaveChainRef.current = fameSaveChainRef.current.then(() =>
-        updateFameTotal(total).catch((e: unknown) => {
+      const epoch = fameSaveEpochRef.current
+      fameSaveChainRef.current = fameSaveChainRef.current.then(() => {
+        // 競合で再取得が始まっていたら、この古い入力は送らない
+        if (fameSaveEpochRef.current !== epoch) return
+        return updateFameTotal(total).catch((e: unknown) => {
           if (e instanceof ConflictError) {
             handleConflict()
           } else {
@@ -438,8 +506,8 @@ export default function App() {
               e instanceof Error ? e.message : '名声合計の保存に失敗しました',
             )
           }
-        }),
-      )
+        })
+      })
     }, 600)
     return () => clearTimeout(timer)
     // handleConflict は安定した参照ではないが、再実行条件は
@@ -455,8 +523,11 @@ export default function App() {
     const timer = setTimeout(() => {
       setDateDirty(false)
       const date = currentDate
-      dateSaveChainRef.current = dateSaveChainRef.current.then(() =>
-        updateCurrentDate(date)
+      const epoch = dateSaveEpochRef.current
+      dateSaveChainRef.current = dateSaveChainRef.current.then(() => {
+        // 競合で再取得が始まっていたら、この古い入力は送らない
+        if (dateSaveEpochRef.current !== epoch) return
+        return updateCurrentDate(date)
           .then(() => setDateSaveError(null))
           .catch((e: unknown) => {
             if (e instanceof ConflictError) {
@@ -468,8 +539,8 @@ export default function App() {
                   : 'ゲーム内日付の保存に失敗しました',
               )
             }
-          }),
-      )
+          })
+      })
     }, 600)
     return () => clearTimeout(timer)
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -509,6 +580,19 @@ export default function App() {
 
   const handleDeliveryChange = (quest: Quest, delta: number) => {
     applyUpdate(quest, updateQuestCollectedDelta(quest.id, delta))
+  }
+
+  // 作成成功を一覧へ反映する。再取得の最中なら、その結果への
+  // 合流用にも控える。既に一覧にあるidは二重に追加しない
+  // （再取得結果に含まれていた場合や、冪等キーの再送で
+  // 既存クエストが返ってきた場合）。
+  const handleCreate = (quest: Quest) => {
+    for (const collector of pendingCreateCollectorsRef.current) {
+      collector.push(quest)
+    }
+    setQuests((prev) =>
+      prev.some((q) => q.id === quest.id) ? prev : [...prev, quest],
+    )
   }
 
   const inProgress = quests.filter((q) => q.status === 'in_progress')
@@ -625,10 +709,7 @@ export default function App() {
         )}
         {updateError && <p className="error">{updateError}</p>}
         {!loading && !error && (
-          <QuestForm
-            onCreate={(quest) => setQuests((prev) => [...prev, quest])}
-            onConflict={handleConflict}
-          />
+          <QuestForm onCreate={handleCreate} onConflict={handleConflict} />
         )}
         {!loading && !error && (
           <ul className="quest-list">
