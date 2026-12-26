@@ -15,16 +15,23 @@ import (
 // persists through the storage interface, and can be told to fail
 // or to report a version conflict.
 type fakeStorage struct {
-	st        state
-	version   int64
-	loaded    bool
-	saves     []state
-	failSave  bool
-	conflict  bool
-	otherFame int // fame total another instance wrote, for conflicts
+	st       state
+	version  int64
+	loaded   bool
+	saves    []state
+	failSave bool
+	failLoad bool
+	// commitThenFail makes save persist the state but still
+	// report an error, like a commit whose response was lost.
+	commitThenFail bool
+	conflict       bool
+	otherFame      int // fame total another instance wrote, for conflicts
 }
 
 func (f *fakeStorage) load() (state, int64, error) {
+	if f.failLoad {
+		return state{}, 0, errors.New("load failed")
+	}
 	if !f.loaded {
 		f.st = seedState()
 		f.loaded = true
@@ -41,6 +48,12 @@ func (f *fakeStorage) save(st state, expected int64) (int64, error) {
 	}
 	if f.failSave {
 		return 0, errors.New("save failed")
+	}
+	if f.commitThenFail {
+		f.saves = append(f.saves, st)
+		f.st = st
+		f.version++
+		return 0, errors.New("commit result unknown")
 	}
 	if expected != f.version {
 		return 0, errVersionConflict
@@ -85,6 +98,115 @@ func TestServerRollsBackOnSaveFailure(t *testing.T) {
 	}
 	if fame.Total != domain.SeedFameTotal {
 		t.Errorf("fame not resynced after save failure: %d", fame.Total)
+	}
+}
+
+// TestFailedSaveWithoutResyncDoesNotLeakIntoLaterSave covers the
+// storage-outage path: when both the save and the resync load
+// fail, the change reported as failed must not stay in memory and
+// persist with the next successful save after recovery.
+func TestFailedSaveWithoutResyncDoesNotLeakIntoLaterSave(t *testing.T) {
+	fake := &fakeStorage{}
+	s, err := newWithStorage(fake)
+	if err != nil {
+		t.Fatalf("newWithStorage: %v", err)
+	}
+	seedCount := len(domain.SeedQuests())
+
+	// DB停止: 保存も再同期も失敗する
+	fake.failSave = true
+	fake.failLoad = true
+	rec := doRequest(t, s, http.MethodPost, "/api/quests", `{"name":"失敗するクエスト"}`)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("create during outage: expected 500, got %d", rec.Code)
+	}
+	// 停止中は読み書きとも再同期を試みて500になる（幻の状態を
+	// 返したり、その上に変更を積んだりしない）
+	for _, c := range []struct{ method, path, body string }{
+		{http.MethodGet, "/api/quests", ""},
+		{http.MethodPut, "/api/fame", `{"total":5000}`},
+		{http.MethodPatch, "/api/quests/" + domain.SeedQuests()[0].ID, `{"status":"completed"}`},
+		{http.MethodPost, "/api/quests", `{"name":"再送クエスト"}`},
+	} {
+		if rec := doRequest(t, s, c.method, c.path, c.body); rec.Code != http.StatusInternalServerError {
+			t.Errorf("%s %s during outage: expected 500, got %d", c.method, c.path, rec.Code)
+		}
+	}
+	if len(fake.st.Quests) != seedCount || fake.st.FameTotal != domain.SeedFameTotal {
+		t.Errorf("storage changed during outage: %+v", fake.st)
+	}
+
+	// DB復旧後の再送: 再送分だけが保存され、失敗した分は
+	// 一緒に永続化されない
+	fake.failSave = false
+	fake.failLoad = false
+	rec = doRequest(t, s, http.MethodPost, "/api/quests", `{"name":"再送クエスト"}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create after recovery: expected 201, got %d (%s)", rec.Code, rec.Body.String())
+	}
+	rec = doRequest(t, s, http.MethodGet, "/api/quests", "")
+	var quests []domain.Quest
+	if err := json.NewDecoder(rec.Body).Decode(&quests); err != nil {
+		t.Fatalf("decode quests: %v", err)
+	}
+	if len(quests) != seedCount+1 {
+		t.Fatalf("expected %d quests after retry, got %d", seedCount+1, len(quests))
+	}
+	for _, q := range quests {
+		if q.Name == "失敗するクエスト" {
+			t.Errorf("failed quest leaked into persisted state: %+v", q)
+		}
+	}
+	if len(fake.st.Quests) != seedCount+1 {
+		t.Errorf("stored quests = %d, want %d", len(fake.st.Quests), seedCount+1)
+	}
+}
+
+// TestAmbiguousCommitResyncsFromStorage covers the other
+// direction: the commit landed but its response was lost, and the
+// resync load failed too. After recovery the server must adopt
+// the stored state (quest present exactly once) instead of
+// treating the change as never happened.
+func TestAmbiguousCommitResyncsFromStorage(t *testing.T) {
+	fake := &fakeStorage{}
+	s, err := newWithStorage(fake)
+	if err != nil {
+		t.Fatalf("newWithStorage: %v", err)
+	}
+	seedCount := len(domain.SeedQuests())
+
+	fake.commitThenFail = true
+	fake.failLoad = true
+	rec := doRequest(t, s, http.MethodPost, "/api/quests", `{"name":"実は保存されたクエスト"}`)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("create with ambiguous commit: expected 500, got %d", rec.Code)
+	}
+
+	fake.commitThenFail = false
+	fake.failLoad = false
+	rec = doRequest(t, s, http.MethodGet, "/api/quests", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list after recovery: expected 200, got %d", rec.Code)
+	}
+	var quests []domain.Quest
+	if err := json.NewDecoder(rec.Body).Decode(&quests); err != nil {
+		t.Fatalf("decode quests: %v", err)
+	}
+	found := 0
+	for _, q := range quests {
+		if q.Name == "実は保存されたクエスト" {
+			found++
+		}
+	}
+	if len(quests) != seedCount+1 || found != 1 {
+		t.Errorf("expected committed quest exactly once, got %d quests (%d matches)", len(quests), found)
+	}
+	// 次の変更も、再同期済みの状態の上に積まれること
+	if rec := doRequest(t, s, http.MethodPut, "/api/fame", `{"total":5000}`); rec.Code != http.StatusOK {
+		t.Fatalf("PUT /api/fame after recovery: expected 200, got %d", rec.Code)
+	}
+	if len(fake.st.Quests) != seedCount+1 || fake.st.FameTotal != 5000 {
+		t.Errorf("stored state after recovery = %d quests, fame %d", len(fake.st.Quests), fake.st.FameTotal)
 	}
 }
 

@@ -28,9 +28,15 @@ type Server struct {
 	fameTotal    int
 	currentDate  string // in-game date "month/day", empty when unset
 	generation   int64
-	store        storage     // nil means in-memory only
-	storeVersion int64       // version of the state as loaded from store
-	auth         *GoogleAuth // nil means no authentication (local dev)
+	store        storage // nil means in-memory only
+	storeVersion int64   // version of the state as loaded from store
+	// needsResync is set when a save failed and reloading from
+	// storage failed too: memory may hold a change that was
+	// reported as failed (or miss one whose commit actually
+	// landed), so nothing is served or mutated until a reload
+	// succeeds. See ensureSyncedLocked.
+	needsResync bool
+	auth        *GoogleAuth // nil means no authentication (local dev)
 }
 
 // New creates an in-memory Server serving the given quests.
@@ -120,6 +126,13 @@ func (s *Server) Handler() http.Handler {
 // but its response was lost) means storage may already hold the
 // new state. Either way, storage is the truth and memory must
 // match it; callers must not roll fields back themselves.
+//
+// If the resync load fails too, memory may diverge from storage
+// in either direction, so needsResync is set and every later
+// request first retries the reload (ensureSyncedLocked) instead
+// of serving or building on the possibly-phantom state. Without
+// this, a change reported as failed would silently persist with
+// the next successful save after storage recovers.
 func (s *Server) saveLocked() error {
 	if s.store == nil {
 		return nil
@@ -130,13 +143,72 @@ func (s *Server) saveLocked() error {
 		return nil
 	}
 	if st, version, lerr := s.store.load(); lerr == nil {
-		s.quests, s.fameTotal = st.Quests, st.FameTotal
-		s.currentDate, s.generation = st.CurrentDate, st.Generation
-		s.storeVersion = version
+		s.adoptLoadedLocked(st, version)
 	} else {
+		s.needsResync = true
 		log.Printf("保存失敗後の再同期にも失敗しました: %v", lerr)
 	}
 	return err
+}
+
+// adoptLoadedLocked replaces the in-memory state with the state
+// just loaded from storage. Callers must hold s.mu.
+func (s *Server) adoptLoadedLocked(st state, version int64) {
+	s.quests, s.fameTotal = st.Quests, st.FameTotal
+	s.currentDate, s.generation = st.CurrentDate, st.Generation
+	s.storeVersion = version
+	s.needsResync = false
+}
+
+// ensureSyncedLocked reloads from storage when a previous save
+// left memory possibly diverged (needsResync). Callers must hold
+// s.mu and must not serve or mutate state when it returns an
+// error; the flag stays set so the next request retries.
+func (s *Server) ensureSyncedLocked() error {
+	if !s.needsResync || s.store == nil {
+		return nil
+	}
+	st, version, err := s.store.load()
+	if err != nil {
+		return err
+	}
+	s.adoptLoadedLocked(st, version)
+	return nil
+}
+
+// lockForMutation locks s.mu for a mutating handler, resyncing
+// first when needed. It returns false (with a 500 already
+// written) when storage is still unreachable: applying the change
+// on top of possibly-phantom state could persist a change that
+// was earlier reported as failed.
+func (s *Server) lockForMutation(w http.ResponseWriter) bool {
+	s.mu.Lock()
+	if err := s.ensureSyncedLocked(); err != nil {
+		s.mu.Unlock()
+		log.Printf("ストレージとの再同期に失敗しました: %v", err)
+		writeError(w, http.StatusInternalServerError,
+			"ストレージと同期できませんでした。しばらくしてから再試行してください")
+		return false
+	}
+	return true
+}
+
+// lockForRead locks s.mu for a read handler and returns the
+// unlock function. Normally a read lock; when a resync is pending
+// it takes the write lock and reloads first, so a change that was
+// reported as failed is never served as if it had succeeded. It
+// returns ok=false (with a 500 already written) when storage is
+// still unreachable.
+func (s *Server) lockForRead(w http.ResponseWriter) (unlock func(), ok bool) {
+	s.mu.RLock()
+	if !s.needsResync {
+		return s.mu.RUnlock, true
+	}
+	s.mu.RUnlock()
+	if !s.lockForMutation(w) {
+		return nil, false
+	}
+	return s.mu.Unlock, true
 }
 
 // writeSaveError answers a failed saveLocked: 409 when another
@@ -155,9 +227,12 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleListQuests(w http.ResponseWriter, r *http.Request) {
-	s.mu.RLock()
+	unlock, ok := s.lockForRead(w)
+	if !ok {
+		return
+	}
 	quests := cloneQuests(s.quests)
-	s.mu.RUnlock()
+	unlock()
 	writeJSON(w, http.StatusOK, quests)
 }
 
@@ -254,7 +329,9 @@ func (s *Server) handleCreateQuest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.mu.Lock()
+	if !s.lockForMutation(w) {
+		return
+	}
 	defer s.mu.Unlock()
 	for {
 		id, err := newQuestID()
@@ -352,7 +429,9 @@ func (s *Server) handleUpdateQuest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	id := r.PathValue("id")
-	s.mu.Lock()
+	if !s.lockForMutation(w) {
+		return
+	}
 	defer s.mu.Unlock()
 	for i := range s.quests {
 		if s.quests[i].ID != id {
@@ -385,9 +464,12 @@ type fameResponse struct {
 }
 
 func (s *Server) handleGetFame(w http.ResponseWriter, r *http.Request) {
-	s.mu.RLock()
+	unlock, ok := s.lockForRead(w)
+	if !ok {
+		return
+	}
 	total := s.fameTotal
-	s.mu.RUnlock()
+	unlock()
 	writeJSON(w, http.StatusOK, fameResponse{Total: total})
 }
 
@@ -410,7 +492,9 @@ func (s *Server) handlePutFame(w http.ResponseWriter, r *http.Request) {
 		total = 0
 	}
 
-	s.mu.Lock()
+	if !s.lockForMutation(w) {
+		return
+	}
 	defer s.mu.Unlock()
 	s.fameTotal = total
 	if err := s.saveLocked(); err != nil {
@@ -425,9 +509,12 @@ type dateResponse struct {
 }
 
 func (s *Server) handleGetDate(w http.ResponseWriter, r *http.Request) {
-	s.mu.RLock()
+	unlock, ok := s.lockForRead(w)
+	if !ok {
+		return
+	}
 	date := s.currentDate
-	s.mu.RUnlock()
+	unlock()
 	writeJSON(w, http.StatusOK, dateResponse{Date: date})
 }
 
@@ -457,7 +544,9 @@ func (s *Server) handlePutDate(w http.ResponseWriter, r *http.Request) {
 		date = d.String()
 	}
 
-	s.mu.Lock()
+	if !s.lockForMutation(w) {
+		return
+	}
 	defer s.mu.Unlock()
 	s.currentDate = date
 	if err := s.saveLocked(); err != nil {
@@ -468,10 +557,13 @@ func (s *Server) handlePutDate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
-	s.mu.RLock()
+	unlock, ok := s.lockForRead(w)
+	if !ok {
+		return
+	}
 	st := s.currentState()
 	st.Quests = cloneQuests(s.quests)
-	s.mu.RUnlock()
+	unlock()
 
 	// Compact JSON keeps the backup file small.
 	data, err := json.Marshal(st)
