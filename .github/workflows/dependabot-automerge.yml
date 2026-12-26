@@ -1,0 +1,28 @@
+name: Dependabot auto-merge
+
+# Dependabot の PR だけを対象に、patch/minor のみ auto-merge を有効化する。
+# 実際のマージはブランチ保護の必須チェック（CI）が通った後に GitHub が行う。
+# 人間の PR にはこのワークフローは発火せず、従来どおり手動マージ。
+# major 更新は auto-merge を有効化しないため手動確認になる。
+on: pull_request_target
+
+permissions: {}
+
+jobs:
+  automerge:
+    if: github.event.pull_request.user.login == 'dependabot[bot]' && github.repository == 'thrai777/fame-quest-tracker'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Fetch Dependabot metadata
+        id: metadata
+        uses: dependabot/fetch-metadata@v3
+      # update-type は PR 内で最大の semver 変化。グループ PR に major が混ざれば major になる
+      - name: Enable auto-merge for patch/minor updates
+        if: steps.metadata.outputs.update-type == 'version-update:semver-patch' || steps.metadata.outputs.update-type == 'version-update:semver-minor'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+        run: gh pr merge --auto --merge "$PR_URL"

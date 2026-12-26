@@ -1,0 +1,58 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "enabledManagers": [
+    "mise",
+    "dockerfile"
+  ],
+  "extends": [
+    "config:recommended"
+  ],
+  "labels": [
+    "dependencies"
+  ],
+  "packageRules": [
+    {
+      "automerge": true,
+      "description": "patch/minor は CI 通過で自動マージ（ボット PR のみ。人間の PR には効かない）",
+      "matchUpdateTypes": [
+        "minor",
+        "patch",
+        "pin",
+        "digest"
+      ],
+      "platformAutomerge": true
+    },
+    {
+      "automerge": false,
+      "description": "major は自動マージせず手動 PR",
+      "matchUpdateTypes": [
+        "major"
+      ]
+    },
+    {
+      "description": "ツールチェーン（mise.toml のピンと Dockerfile のベースイメージ）をまとめて上げる",
+      "groupName": "toolchain",
+      "matchManagers": [
+        "mise",
+        "dockerfile"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "patch"
+      ]
+    }
+  ],
+  "schedule": [
+    "before 9:00am on Monday"
+  ],
+  "semanticCommits": "enabled",
+  "timezone": "Asia/Tokyo",
+  "vulnerabilityAlerts": {
+    "automerge": true,
+    "enabled": true,
+    "platformAutomerge": true,
+    "schedule": [
+      "at any time"
+    ]
+  }
+}
