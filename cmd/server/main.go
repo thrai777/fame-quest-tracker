@@ -70,10 +70,18 @@ func main() {
 		log.Print("authentication disabled (local development)")
 	}
 
-	// FQT_BIND_HOST で待受ホストを限定できる（E2Eテストでは
-	// 127.0.0.1 を指定する）。未設定なら全インターフェースで
-	// 待ち受ける（Cloud Run等の通常起動は今までどおり）。
-	addr := listenAddr(os.Getenv("FQT_BIND_HOST"), port)
+	// 待受ホスト: FQT_BIND_HOST があればそれを使う。未設定の
+	// 既定は、認証あり（Cloud Run等の公開構成）なら全インター
+	// フェース、認証なし（ローカル開発）ならループバックのみ。
+	// 認証なしで全インターフェースに開くと、ネットワークから
+	// 到達できる第三者が編集・削除できてしまうため。コンテナ内
+	// ローカルモード等で外から繋ぎたい場合は FQT_BIND_HOST を
+	// 明示する（その場合は認証なし公開になる点に注意）。
+	bindHost := defaultBindHost(authConfigured, os.Getenv("FQT_BIND_HOST"))
+	if !authConfigured && bindHost != "127.0.0.1" && bindHost != "::1" && bindHost != "localhost" {
+		log.Printf("警告: 認証なしで %s に待ち受けます。ネットワークから到達できる利用者は全データを編集・削除できます", bindHost)
+	}
+	addr := listenAddr(bindHost, port)
 	srv := &http.Server{
 		Addr:              addr,
 		Handler:           api.Handler(),
@@ -90,4 +98,19 @@ func main() {
 // and port. An empty host listens on all interfaces.
 func listenAddr(host, port string) string {
 	return net.JoinHostPort(host, port)
+}
+
+// defaultBindHost resolves the bind host: an explicit
+// FQT_BIND_HOST always wins; otherwise authenticated (public)
+// deployments listen on all interfaces, while unauthenticated
+// local development is confined to loopback so that reaching the
+// port over the network does not grant edit/delete access.
+func defaultBindHost(authConfigured bool, envHost string) string {
+	if envHost != "" {
+		return envHost
+	}
+	if authConfigured {
+		return ""
+	}
+	return "127.0.0.1"
 }

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -55,6 +56,14 @@ func patchQuest(t *testing.T, s *Server, id, body string) *httptest.ResponseReco
 	t.Helper()
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPatch, "/api/quests/"+id, strings.NewReader(body))
+	s.Handler().ServeHTTP(rec, req)
+	return rec
+}
+
+func putQuest(t *testing.T, s *Server, id, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPut, "/api/quests/"+id, strings.NewReader(body))
 	s.Handler().ServeHTTP(rec, req)
 	return rec
 }
@@ -527,7 +536,7 @@ func TestEditQuestFields(t *testing.T) {
 	s := New(domain.SeedQuests())
 	target := domain.SeedQuests()[0] // 永遠の愛の花束 130pt 期日9/1 メモあり
 
-	rec := patchQuest(t, s, target.ID,
+	rec := putQuest(t, s, target.ID,
 		`{"name":"永遠の愛の花束（改）","points":0,"route":"","deadline":"","note":""}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body)
@@ -544,7 +553,7 @@ func TestEditQuestFields(t *testing.T) {
 	}
 
 	// Deadline is normalized like creation.
-	rec = patchQuest(t, s, target.ID, `{"deadline":"09/01"}`)
+	rec = putQuest(t, s, target.ID, `{"deadline":"09/01"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body)
 	}
@@ -557,7 +566,7 @@ func TestEditQuestDelivery(t *testing.T) {
 	s := New(domain.SeedQuests()) // サラミス 16/30
 
 	// Editing item/required keeps the collected count.
-	rec := patchQuest(t, s, deliveryQuestID(),
+	rec := putQuest(t, s, deliveryQuestID(),
 		`{"delivery":{"item":"新鮮な野菜","required":40}}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body)
@@ -569,25 +578,23 @@ func TestEditQuestDelivery(t *testing.T) {
 	}
 
 	// Shrinking required below collected clamps the count.
-	rec = patchQuest(t, s, deliveryQuestID(),
+	rec = putQuest(t, s, deliveryQuestID(),
 		`{"delivery":{"item":"新鮮な野菜","required":10}}`)
 	if got := decodeQuest(t, rec).Delivery.Collected; got != 10 {
 		t.Errorf("collected must clamp to new required: got %d", got)
 	}
 
-	// Delivery edit and count change together: the count moves
-	// against the new required.
-	rec = patchQuest(t, s, deliveryQuestID(),
+	// A count change cannot ride along with an edit (unknown
+	// field): the two operations are separate requests, so an
+	// older version can never apply half of a combined one.
+	rec = putQuest(t, s, deliveryQuestID(),
 		`{"delivery":{"item":"野菜","required":30},"collectedDelta":5}`)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body)
-	}
-	if got := decodeQuest(t, rec).Delivery.Collected; got != 15 {
-		t.Errorf("expected collected 15 (10+5), got %d", got)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("edit+count together: expected 400, got %d: %s", rec.Code, rec.Body)
 	}
 
 	// delivery null removes the delivery.
-	rec = patchQuest(t, s, deliveryQuestID(), `{"delivery":null}`)
+	rec = putQuest(t, s, deliveryQuestID(), `{"delivery":null}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body)
 	}
@@ -597,7 +604,7 @@ func TestEditQuestDelivery(t *testing.T) {
 
 	// Adding a delivery to a quest that had none starts at 0.
 	plain := domain.SeedQuests()[0]
-	rec = patchQuest(t, s, plain.ID, `{"delivery":{"item":"リナリア","required":1}}`)
+	rec = putQuest(t, s, plain.ID, `{"delivery":{"item":"リナリア","required":1}}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body)
 	}
@@ -609,36 +616,34 @@ func TestEditQuestDelivery(t *testing.T) {
 
 func TestEditQuestInvalid(t *testing.T) {
 	cases := map[string]string{
-		"empty name":              `{"name":""}`,
-		"null name":               `{"name":null}`,
-		"null points":             `{"points":null}`,
-		"null status":             `{"status":null}`,
-		"negative points":         `{"points":-1}`,
-		"invalid deadline":        `{"deadline":"13/1"}`,
-		"unknown field":           `{"id":"other"}`,
-		"delivery no item":        `{"delivery":{"required":3}}`,
-		"delivery empty item":     `{"delivery":{"item":"","required":3}}`,
-		"delivery required zero":  `{"delivery":{"item":"野菜","required":0}}`,
-		"delivery collected":      `{"delivery":{"item":"野菜","required":3,"collected":1}}`,
-		"remove delivery + count": `{"delivery":null,"collected":1}`,
-		"remove delivery + delta": `{"delivery":null,"collectedDelta":1}`,
-		"NUL in name":             "{\"name\":\"a\\u0000b\"}",
-		"NUL in delivery item":    "{\"delivery\":{\"item\":\"a\\u0000b\",\"required\":3}}",
-		"trailing data":           `{"name":"x"} {}`,
+		"empty name":             `{"name":""}`,
+		"null name":              `{"name":null}`,
+		"null points":            `{"points":null}`,
+		"status not editable":    `{"status":"completed"}`,
+		"negative points":        `{"points":-1}`,
+		"invalid deadline":       `{"deadline":"13/1"}`,
+		"unknown field":          `{"id":"other"}`,
+		"delivery no item":       `{"delivery":{"required":3}}`,
+		"delivery empty item":    `{"delivery":{"item":"","required":3}}`,
+		"delivery required zero": `{"delivery":{"item":"野菜","required":0}}`,
+		"delivery collected":     `{"delivery":{"item":"野菜","required":3,"collected":1}}`,
+		"count not editable":     `{"collected":1}`,
+		"delta not editable":     `{"collectedDelta":1}`,
+		"NUL in name":            "{\"name\":\"a\\u0000b\"}",
+		"NUL in delivery item":   "{\"delivery\":{\"item\":\"a\\u0000b\",\"required\":3}}",
+		"trailing data":          `{"name":"x"} {}`,
 	}
 	for name, body := range cases {
 		t.Run(name, func(t *testing.T) {
 			s := New(domain.SeedQuests())
 			before := cloneQuests(s.quests)
-			rec := patchQuest(t, s, deliveryQuestID(), body)
+			rec := putQuest(t, s, deliveryQuestID(), body)
 			if rec.Code != http.StatusBadRequest {
 				t.Fatalf("expected 400, got %d: %s", rec.Code, rec.Body)
 			}
-			for i := range before {
-				if s.quests[i].Name != before[i].Name ||
-					(s.quests[i].Delivery == nil) != (before[i].Delivery == nil) {
-					t.Errorf("invalid edit must not change the quest")
-				}
+			if !reflect.DeepEqual(s.quests, before) {
+				t.Errorf("invalid edit must not change any quest field: before=%+v after=%+v",
+					before, s.quests)
 			}
 		})
 	}
@@ -646,7 +651,7 @@ func TestEditQuestInvalid(t *testing.T) {
 
 func TestEditQuestNotFound(t *testing.T) {
 	s := New(domain.SeedQuests())
-	rec := patchQuest(t, s, "no-such-quest", `{"name":"x"}`)
+	rec := putQuest(t, s, "no-such-quest", `{"name":"x"}`)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("expected 404, got %d", rec.Code)
 	}
@@ -713,7 +718,7 @@ func TestEditAndDeleteGenerationCheck(t *testing.T) {
 	s.generation = 7
 	target := domain.SeedQuests()[0]
 
-	rec := requestWithGeneration(t, s, http.MethodPatch,
+	rec := requestWithGeneration(t, s, http.MethodPut,
 		"/api/quests/"+target.ID, `{"name":"置換前の画面から"}`, "6")
 	if rec.Code != http.StatusConflict {
 		t.Errorf("stale edit: expected 409, got %d", rec.Code)
@@ -735,5 +740,161 @@ func TestEditAndDeleteGenerationCheck(t *testing.T) {
 	}
 	if got := rec.Header().Get(generationHeader); got != "7" {
 		t.Errorf("delete generation header = %q; want 7", got)
+	}
+}
+
+// TestEditQuestDuplicateFields: a duplicated field decodes into
+// the same optional twice; the last occurrence must win outright
+// instead of leaving the first one's null flag behind.
+func TestEditQuestDuplicateFields(t *testing.T) {
+	s := New(domain.SeedQuests()) // サラミス 16/30
+
+	rec := putQuest(t, s, deliveryQuestID(),
+		`{"delivery":null,"delivery":{"item":"野菜","required":30}}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body)
+	}
+	if got := decodeQuest(t, rec).Delivery; got == nil || got.Item != "野菜" {
+		t.Errorf("last delivery occurrence must win, got %+v", got)
+	}
+
+	rec = putQuest(t, s, deliveryQuestID(),
+		`{"delivery":{"item":"野菜","required":30},"delivery":null}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body)
+	}
+	if got := decodeQuest(t, rec).Delivery; got != nil {
+		t.Errorf("trailing null must remove the delivery, got %+v", got)
+	}
+
+	target := domain.SeedQuests()[0]
+	rec = putQuest(t, s, target.ID, `{"name":null,"name":"重複テスト"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body)
+	}
+	if got := decodeQuest(t, rec).Name; got != "重複テスト" {
+		t.Errorf("last name occurrence must win, got %q", got)
+	}
+}
+
+// TestEditQuestBaseConflict: base values pin the edit to what
+// the editor saw; a same-field change in between is a 409 and
+// changes nothing, while other fields may move freely.
+func TestEditQuestBaseConflict(t *testing.T) {
+	s := New(domain.SeedQuests())
+	target := domain.SeedQuests()[0]
+
+	rec := putQuest(t, s, target.ID,
+		`{"note":"新しいメモ","base":{"note":"`+target.Note+`"}}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("matching base: expected 200, got %d: %s", rec.Code, rec.Body)
+	}
+
+	// Same field edited since the base was taken: 409.
+	rec = putQuest(t, s, target.ID,
+		`{"note":"上書き","base":{"note":"`+target.Note+`"}}`)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("stale base: expected 409, got %d: %s", rec.Code, rec.Body)
+	}
+	if s.quests[0].Note != "新しいメモ" {
+		t.Errorf("conflicting edit must not apply, note = %q", s.quests[0].Note)
+	}
+
+	// Delivery base: null means "no delivery when editing
+	// started"; adding one over a delivery added meanwhile is
+	// a conflict, matching item/required is not.
+	delivery := domain.SeedQuests()[1]
+	rec = putQuest(t, s, delivery.ID,
+		`{"delivery":{"item":"野菜","required":30},"base":{"delivery":null}}`)
+	if rec.Code != http.StatusConflict {
+		t.Errorf("delivery added meanwhile: expected 409, got %d", rec.Code)
+	}
+	rec = putQuest(t, s, delivery.ID,
+		`{"delivery":null,"base":{"delivery":{"item":"`+delivery.Delivery.Item+
+			`","required":30}}}`)
+	if rec.Code != http.StatusOK {
+		t.Errorf("matching delivery base: expected 200, got %d: %s", rec.Code, rec.Body)
+	}
+}
+
+// TestCollectedDeltaItemBinding: the delta endpoint binds the
+// move to the delivery item the caller saw.
+func TestCollectedDeltaItemBinding(t *testing.T) {
+	s := New(domain.SeedQuests()) // サラミス 野菜 16/30
+	post := func(body string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost,
+			"/api/quests/"+deliveryQuestID()+"/collected-delta",
+			strings.NewReader(body))
+		s.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+
+	if rec := post(`{"delta":1,"item":"野菜"}`); rec.Code != http.StatusOK {
+		t.Fatalf("matching item: expected 200, got %d: %s", rec.Code, rec.Body)
+	} else if got := decodeQuest(t, rec).Delivery.Collected; got != 17 {
+		t.Errorf("expected collected 17, got %d", got)
+	}
+
+	// Item edited in another tab: the stale move must not land
+	// on the new item.
+	if rec := putQuest(t, s, deliveryQuestID(),
+		`{"delivery":{"item":"新鮮な野菜","required":30}}`); rec.Code != http.StatusOK {
+		t.Fatalf("edit item: expected 200, got %d", rec.Code)
+	}
+	if rec := post(`{"delta":1,"item":"野菜"}`); rec.Code != http.StatusConflict {
+		t.Errorf("stale item: expected 409, got %d", rec.Code)
+	}
+	for _, q := range s.quests {
+		if q.ID == deliveryQuestID() && q.Delivery.Collected != 17 {
+			t.Errorf("stale delta must not apply: collected = %d", q.Delivery.Collected)
+		}
+	}
+
+	if rec := post(`{"delta":1}`); rec.Code != http.StatusBadRequest {
+		t.Errorf("missing item: expected 400, got %d", rec.Code)
+	}
+}
+
+// TestCreateRetryAfterEditAndDelete: the creation ledger keeps
+// retries matching after the quest is edited, and a retry after
+// deletion conflicts instead of resurrecting the quest.
+func TestCreateRetryAfterEditAndDelete(t *testing.T) {
+	s := New(domain.SeedQuests())
+	body := `{"name":"台帳テスト","points":50,"idempotencyKey":"ledger-key-1"}`
+
+	rec := postQuest(t, s, body)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("first create: expected 201, got %d: %s", rec.Code, rec.Body)
+	}
+	created := decodeQuest(t, rec)
+
+	// Edit the created quest, then retry the original creation:
+	// still a match against the ledger, returning the edited
+	// quest without duplicating.
+	if rec := putQuest(t, s, created.ID, `{"name":"台帳テスト（改）","points":80}`); rec.Code != http.StatusOK {
+		t.Fatalf("edit created: expected 200, got %d", rec.Code)
+	}
+	rec = postQuest(t, s, body)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("retry after edit: expected 200, got %d: %s", rec.Code, rec.Body)
+	}
+	if got := decodeQuest(t, rec); got.ID != created.ID || got.Name != "台帳テスト（改）" {
+		t.Errorf("retry must return the edited quest, got %+v", got)
+	}
+	if len(s.quests) != len(domain.SeedQuests())+1 {
+		t.Errorf("retry after edit must not duplicate: %d quests", len(s.quests))
+	}
+
+	// Delete it, then retry: 409, and the quest stays deleted.
+	if rec := deleteQuest(t, s, created.ID); rec.Code != http.StatusOK {
+		t.Fatalf("delete created: expected 200, got %d", rec.Code)
+	}
+	rec = postQuest(t, s, body)
+	if rec.Code != http.StatusConflict {
+		t.Errorf("retry after delete: expected 409, got %d: %s", rec.Code, rec.Body)
+	}
+	if len(s.quests) != len(domain.SeedQuests()) {
+		t.Errorf("retry after delete must not resurrect: %d quests", len(s.quests))
 	}
 }

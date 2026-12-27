@@ -18,6 +18,12 @@ export async function fetchQuests(signal?: AbortSignal): Promise<Quest[]> {
 }
 
 export interface QuestPatch {
+  status?: QuestStatus
+  collected?: number
+  collectedDelta?: number
+}
+
+export interface QuestEdit {
   // 編集フィールド。指定したものだけが書き換わる。deadline は
   // 空文字でクリア、delivery は null で納品を削除する
   name?: string
@@ -26,9 +32,10 @@ export interface QuestPatch {
   deadline?: string
   note?: string
   delivery?: { item: string; required: number } | null
-  status?: QuestStatus
-  collected?: number
-  collectedDelta?: number
+  // 編集開始時点の値（変更するフィールド分）。サーバー側で
+  // 現在値と照合され、同じフィールドが先に更新されていたら
+  // 409になる（2タブ同時編集の後勝ち上書き防止）
+  base?: Omit<QuestEdit, 'base'>
 }
 
 // 認証はGoogleログインのセッションCookie（同一オリジンなので
@@ -124,9 +131,28 @@ export async function createQuest(input: NewQuest): Promise<Quest> {
 
 // クエストの内容（名前・ポイント・ルート・期日・メモ・納品）を
 // 編集する。納品を編集しても集めた個数は保持される（新しい
-// 必要数でクランプ）。
-export function editQuest(id: string, edit: QuestPatch): Promise<Quest> {
-  return patchQuest(id, edit)
+// 必要数でクランプ）。PUTなのは、旧版が未知フィールドを無視して
+// 一部だけ適用するのを避けるため（旧版にPUTルートはなく405）。
+export async function editQuest(id: string, edit: QuestEdit): Promise<Quest> {
+  const res = await fetch(`/api/quests/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    headers: mutationHeaders(),
+    body: JSON.stringify(edit),
+  })
+  redirectToLoginIfUnauthorized(res)
+  noteGeneration(res)
+  if (res.status === 409) {
+    throw new ConflictError()
+  }
+  if (!res.ok) {
+    const data = (await res.json().catch(() => null)) as {
+      error?: string
+    } | null
+    throw new Error(
+      data?.error ?? `クエストの編集に失敗しました (HTTP ${res.status})`,
+    )
+  }
+  return (await res.json()) as Quest
 }
 
 // クエストを削除する。既に無いidは404でエラーになる。
@@ -166,11 +192,35 @@ export function updateQuestCollected(
 
 // 納品個数を現在値からの差分で動かす。複数タブ・連打でも
 // サーバー側の現在値に加算されるため、更新が上書きで消えない。
-export function updateQuestCollectedDelta(
+// item は表示していた納品物で、別タブで品目が変わっていたら
+// 409になる（旧品目への操作が新品目に適用されない）。
+export async function updateQuestCollectedDelta(
   id: string,
   delta: number,
+  item: string,
 ): Promise<Quest> {
-  return patchQuest(id, { collectedDelta: delta })
+  const res = await fetch(
+    `/api/quests/${encodeURIComponent(id)}/collected-delta`,
+    {
+      method: 'POST',
+      headers: mutationHeaders(),
+      body: JSON.stringify({ delta, item }),
+    },
+  )
+  redirectToLoginIfUnauthorized(res)
+  noteGeneration(res)
+  if (res.status === 409) {
+    throw new ConflictError()
+  }
+  if (!res.ok) {
+    const data = (await res.json().catch(() => null)) as {
+      error?: string
+    } | null
+    throw new Error(
+      data?.error ?? `クエストの更新に失敗しました (HTTP ${res.status})`,
+    )
+  }
+  return (await res.json()) as Quest
 }
 
 export async function fetchFameTotal(): Promise<number> {

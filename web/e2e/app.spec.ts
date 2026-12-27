@@ -258,12 +258,24 @@ test.describe.serial('主要フロー', () => {
       edited.getByRole('heading', { name: 'クエストを編集' }),
     ).toHaveCount(0)
 
+    // 編集が永続化されている（再読み込み後も残る）
+    await page.reload()
+    const reloaded = questCard(page, editedName)
+    await expect(reloaded).toBeVisible()
+    await expect(reloaded).toContainText('200 pt')
+    await expect(reloaded).not.toContainText('期日:')
+    await expect(reloaded).toContainText('薬草 1/3')
+
     // 削除は確認ダイアログでキャンセルできる
     await page.getByRole('button', { name: `${editedName}を削除` }).click()
     const dialog = page.getByRole('alertdialog', {
       name: 'クエストの削除確認',
     })
     await expect(dialog).toContainText(editedName)
+    // 開いたらキャンセルボタンにフォーカスが移る
+    await expect(
+      dialog.getByRole('button', { name: 'キャンセル' }),
+    ).toBeFocused()
     await dialog.getByRole('button', { name: 'キャンセル' }).click()
     await expect(dialog).toHaveCount(0)
     await expect(edited).toBeVisible()
