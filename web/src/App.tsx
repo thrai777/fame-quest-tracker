@@ -3,6 +3,8 @@ import './App.css'
 import {
   ConflictError,
   createQuest,
+  deleteQuest,
+  editQuest,
   fetchCurrentDate,
   fetchFameTotal,
   fetchQuests,
@@ -86,6 +88,10 @@ interface QuestCardProps {
   daysRemaining: number | null
   onStatusChange: (quest: Quest, status: QuestStatus) => void
   onDeliveryChange: (quest: Quest, delta: number) => void
+  onEditClick: (quest: Quest) => void
+  onDeleteClick: (quest: Quest) => void
+  // 編集中のときだけ編集フォームが入る
+  children?: React.ReactNode
 }
 
 function QuestCard({
@@ -94,6 +100,9 @@ function QuestCard({
   daysRemaining,
   onStatusChange,
   onDeliveryChange,
+  onEditClick,
+  onDeleteClick,
+  children,
 }: QuestCardProps) {
   return (
     <li className="quest-card">
@@ -131,26 +140,74 @@ function QuestCard({
         updating={updating}
         onDeliveryChange={onDeliveryChange}
       />
+      <div className="quest-actions">
+        <button
+          type="button"
+          className="data-button"
+          aria-label={`${quest.name}を編集`}
+          disabled={updating}
+          onClick={() => onEditClick(quest)}
+        >
+          編集
+        </button>
+        <button
+          type="button"
+          className="data-button danger-button"
+          aria-label={`${quest.name}を削除`}
+          disabled={updating}
+          onClick={() => onDeleteClick(quest)}
+        >
+          削除
+        </button>
+      </div>
+      {children}
     </li>
   )
 }
 
 interface QuestFormProps {
-  onCreate: (quest: Quest) => void
+  // initial があれば編集モード（既存クエストの値で初期化し、
+  // 保存でPUTする）。無ければ追加モード
+  initial?: Quest
+  onCreate?: (quest: Quest) => void
+  onEdited?: (quest: Quest) => void
+  onCancel?: () => void
   onConflict: () => void
+  // 再取得中など、操作を止めるべきとき
+  disabled?: boolean
+  // 編集保存の開始・終了を親に知らせ、同じクエストの個数・
+  // 状態変更と直列化する
+  onEditSubmittingChange?: (id: string, submitting: boolean) => void
 }
 
-// クエスト追加フォーム。名前だけ必須で、納品はチェックしたときだけ
-// 品目と必要数を送る。作成できたら入力を空に戻す。
-function QuestForm({ onCreate, onConflict }: QuestFormProps) {
-  const [name, setName] = useState('')
-  const [points, setPoints] = useState('')
-  const [route, setRoute] = useState('')
-  const [deadline, setDeadline] = useState('')
-  const [note, setNote] = useState('')
-  const [withDelivery, setWithDelivery] = useState(false)
-  const [deliveryItem, setDeliveryItem] = useState('')
-  const [deliveryRequired, setDeliveryRequired] = useState('')
+// クエスト追加・編集フォーム。名前だけ必須で、納品はチェックした
+// ときだけ品目と必要数を送る。追加モードでは作成できたら入力を
+// 空に戻し、編集モードでは期日・メモ等の空欄も「クリア」として
+// 送る（納品チェックを外すと納品自体を削除する）。
+function QuestForm({
+  initial,
+  onCreate,
+  onEdited,
+  onCancel,
+  onConflict,
+  disabled = false,
+  onEditSubmittingChange,
+}: QuestFormProps) {
+  const editing = initial !== undefined
+  const [name, setName] = useState(initial?.name ?? '')
+  const [points, setPoints] = useState(initial ? String(initial.points) : '')
+  const [route, setRoute] = useState(initial?.route ?? '')
+  const [deadline, setDeadline] = useState(initial?.deadline ?? '')
+  const [note, setNote] = useState(initial?.note ?? '')
+  const [withDelivery, setWithDelivery] = useState(
+    initial?.delivery !== undefined,
+  )
+  const [deliveryItem, setDeliveryItem] = useState(
+    initial?.delivery?.item ?? '',
+  )
+  const [deliveryRequired, setDeliveryRequired] = useState(
+    initial?.delivery ? String(initial.delivery.required) : '',
+  )
   const [submitting, setSubmitting] = useState(false)
   const [formError, setFormError] = useState<string | null>(null)
   // 結果不明のまま失敗した送信を、同じ内容で再送するときに
@@ -173,7 +230,8 @@ function QuestForm({ onCreate, onConflict }: QuestFormProps) {
     !deadlineInvalid &&
     (!withDelivery ||
       (deliveryItem.trim() !== '' && Number(deliveryRequired) >= 1)) &&
-    !submitting
+    !submitting &&
+    !disabled
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -190,36 +248,87 @@ function QuestForm({ onCreate, onConflict }: QuestFormProps) {
       deliveryItem,
       deliveryRequired,
     }
-    const payload = {
-      name: name.trim(),
-      points: Number(points) || 0,
-      route: route.trim(),
-      ...(deadline !== '' ? { deadline } : {}),
-      ...(note.trim() !== '' ? { note: note.trim() } : {}),
-      ...(withDelivery
-        ? {
-            delivery: {
-              item: deliveryItem.trim(),
-              required: Number(deliveryRequired),
-            },
-          }
-        : {}),
-    }
-    // 同じ内容の再送では同じ冪等キーを使い、サーバー側で
-    // 重複作成にならないようにする
-    const payloadJson = JSON.stringify(payload)
-    if (pendingKeyRef.current?.payload !== payloadJson) {
-      pendingKeyRef.current = { key: crypto.randomUUID(), payload: payloadJson }
-    }
     setSubmitting(true)
     setFormError(null)
+    if (editing) onEditSubmittingChange?.(initial.id, true)
     try {
+      if (editing) {
+        // 変更したフィールドだけを、編集開始時点の値（base）と
+        // 一緒に送る。未変更フィールドを送ると、別タブの更新を
+        // 古い値で上書きしてしまう。base照合で同じフィールドの
+        // 同時編集は409になる。空欄はクリアとして送る。
+        const edit: Parameters<typeof editQuest>[1] = { base: {} }
+        const base = edit.base as NonNullable<typeof edit.base>
+        if (name.trim() !== initial.name) {
+          edit.name = name.trim()
+          base.name = initial.name
+        }
+        const pointsValue = Number(points) || 0
+        if (pointsValue !== initial.points) {
+          edit.points = pointsValue
+          base.points = initial.points
+        }
+        if (route.trim() !== initial.route) {
+          edit.route = route.trim()
+          base.route = initial.route
+        }
+        if (deadline !== (initial.deadline ?? '')) {
+          edit.deadline = deadline
+          base.deadline = initial.deadline ?? ''
+        }
+        if (note.trim() !== (initial.note ?? '')) {
+          edit.note = note.trim()
+          base.note = initial.note ?? ''
+        }
+        const delivery = withDelivery
+          ? { item: deliveryItem.trim(), required: Number(deliveryRequired) }
+          : null
+        const initialDelivery = initial.delivery
+          ? { item: initial.delivery.item, required: initial.delivery.required }
+          : null
+        if (JSON.stringify(delivery) !== JSON.stringify(initialDelivery)) {
+          edit.delivery = delivery
+          base.delivery = initialDelivery
+        }
+        if (Object.keys(edit).length === 1) {
+          // 変更なし: 保存せずフォームを閉じる
+          onCancel?.()
+          return
+        }
+        const updated = await editQuest(initial.id, edit)
+        onEdited?.(updated)
+        return
+      }
+      const payload = {
+        name: name.trim(),
+        points: Number(points) || 0,
+        route: route.trim(),
+        ...(deadline !== '' ? { deadline } : {}),
+        ...(note.trim() !== '' ? { note: note.trim() } : {}),
+        ...(withDelivery
+          ? {
+              delivery: {
+                item: deliveryItem.trim(),
+                required: Number(deliveryRequired),
+              },
+            }
+          : {}),
+      }
+      // 同じ内容の再送では同じ冪等キーを使い、サーバー側で
+      // 重複作成にならないようにする
+      const payloadJson = JSON.stringify(payload)
+      if (pendingKeyRef.current?.payload !== payloadJson) {
+        pendingKeyRef.current = {
+          key: crypto.randomUUID(),
+          payload: payloadJson,
+        }
+      }
       const created = await createQuest({
         ...payload,
         idempotencyKey: pendingKeyRef.current.key,
       })
       pendingKeyRef.current = null
-      onCreate(created)
+      onCreate?.(created)
       // 送信開始時から変わっていない欄だけ空に戻す（送信中に
       // 入力した次のクエストの内容は残す）
       setName((v) => (v === submitted.name ? '' : v))
@@ -245,106 +354,210 @@ function QuestForm({ onCreate, onConflict }: QuestFormProps) {
         setFormError('データが更新されていたため再読み込みしました')
       } else {
         setFormError(
-          err instanceof Error ? err.message : 'クエストの作成に失敗しました',
+          err instanceof Error
+            ? err.message
+            : editing
+              ? 'クエストの編集に失敗しました'
+              : 'クエストの作成に失敗しました',
         )
       }
     } finally {
       setSubmitting(false)
+      if (editing) onEditSubmittingChange?.(initial.id, false)
     }
   }
 
   return (
-    <form className="quest-form" onSubmit={(e) => void handleSubmit(e)}>
-      <h2>クエストを追加</h2>
-      <div className="quest-form-fields">
-        <label>
-          名前
-          <input
-            type="text"
-            value={name}
-            required
-            placeholder="永遠の愛の花束"
-            onChange={(e) => setName(e.target.value)}
-          />
-        </label>
-        <label>
-          ポイント
-          <input
-            type="number"
-            min={0}
-            value={points}
-            placeholder="130"
-            onChange={(e) => setPoints(e.target.value)}
-          />
-        </label>
-        <label>
-          ルート
-          <input
-            type="text"
-            value={route}
-            placeholder="カイ編"
-            onChange={(e) => setRoute(e.target.value)}
-          />
-        </label>
-        <label>
-          期日
-          <input
-            type="text"
-            inputMode="numeric"
-            value={deadline}
-            placeholder="9/1"
-            aria-invalid={deadlineInvalid}
-            onChange={(e) => setDeadline(e.target.value)}
-          />
-        </label>
-        <label>
-          メモ
-          <input
-            type="text"
-            value={note}
-            onChange={(e) => setNote(e.target.value)}
-          />
-        </label>
-        <label className="quest-form-delivery-toggle">
-          <input
-            type="checkbox"
-            checked={withDelivery}
-            onChange={(e) => setWithDelivery(e.target.checked)}
-          />
-          納品クエスト
-        </label>
-        {withDelivery && (
-          <>
-            <label>
-              納品物
-              <input
-                type="text"
-                value={deliveryItem}
-                placeholder="野菜"
-                onChange={(e) => setDeliveryItem(e.target.value)}
-              />
-            </label>
-            <label>
-              必要数
-              <input
-                type="number"
-                min={1}
-                value={deliveryRequired}
-                placeholder="30"
-                onChange={(e) => setDeliveryRequired(e.target.value)}
-              />
-            </label>
-          </>
+    <form
+      className={editing ? 'quest-form quest-edit-form' : 'quest-form'}
+      onSubmit={(e) => void handleSubmit(e)}
+    >
+      <h2>{editing ? 'クエストを編集' : 'クエストを追加'}</h2>
+      <fieldset className="quest-form-fieldset" disabled={disabled}>
+        <div className="quest-form-fields">
+          <label>
+            名前
+            <input
+              type="text"
+              value={name}
+              required
+              placeholder="永遠の愛の花束"
+              onChange={(e) => setName(e.target.value)}
+            />
+          </label>
+          <label>
+            ポイント
+            <input
+              type="number"
+              min={0}
+              value={points}
+              placeholder="130"
+              onChange={(e) => setPoints(e.target.value)}
+            />
+          </label>
+          <label>
+            ルート
+            <input
+              type="text"
+              value={route}
+              placeholder="カイ編"
+              onChange={(e) => setRoute(e.target.value)}
+            />
+          </label>
+          <label>
+            期日
+            <input
+              type="text"
+              inputMode="numeric"
+              value={deadline}
+              placeholder="9/1"
+              aria-invalid={deadlineInvalid}
+              onChange={(e) => setDeadline(e.target.value)}
+            />
+          </label>
+          <label>
+            メモ
+            <input
+              type="text"
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+            />
+          </label>
+          <label className="quest-form-delivery-toggle">
+            <input
+              type="checkbox"
+              checked={withDelivery}
+              onChange={(e) => setWithDelivery(e.target.checked)}
+            />
+            納品クエスト
+          </label>
+          {withDelivery && (
+            <>
+              <label>
+                納品物
+                <input
+                  type="text"
+                  value={deliveryItem}
+                  placeholder="野菜"
+                  onChange={(e) => setDeliveryItem(e.target.value)}
+                />
+              </label>
+              <label>
+                必要数
+                <input
+                  type="number"
+                  min={1}
+                  value={deliveryRequired}
+                  placeholder="30"
+                  onChange={(e) => setDeliveryRequired(e.target.value)}
+                />
+              </label>
+            </>
+          )}
+        </div>
+        {deadlineInvalid && (
+          <p className="date-hint">期日は「月/日」の形式で入力してください</p>
         )}
-      </div>
-      {deadlineInvalid && (
-        <p className="date-hint">期日は「月/日」の形式で入力してください</p>
-      )}
-      {formError && <p className="error">{formError}</p>}
-      <button type="submit" className="data-button" disabled={!canSubmit}>
-        {submitting ? '追加中…' : '追加'}
-      </button>
+        {formError && <p className="error">{formError}</p>}
+        <div className="quest-form-actions">
+          <button type="submit" className="data-button" disabled={!canSubmit}>
+            {submitting
+              ? editing
+                ? '保存中…'
+                : '追加中…'
+              : editing
+                ? '保存'
+                : '追加'}
+          </button>
+          {editing && (
+            <button
+              type="button"
+              className="data-button"
+              disabled={submitting}
+              onClick={onCancel}
+            >
+              キャンセル
+            </button>
+          )}
+        </div>
+      </fieldset>
     </form>
+  )
+}
+
+interface DeleteDialogProps {
+  quest: Quest
+  deleting: boolean
+  onCancel: () => void
+  onConfirm: () => void
+  // 閉じたときにフォーカスを戻す要素（削除ボタン）。削除で
+  // 消えていたら戻さない
+  returnFocusTo: HTMLElement | null
+}
+
+// ネイティブ dialog の showModal で、フォーカス移動・Tabの
+// 閉じ込め・Escキャンセルをブラウザに任せる。開いたら
+// キャンセルボタンへフォーカスし、閉じたら呼び出し元へ戻す。
+function DeleteDialog({
+  quest,
+  deleting,
+  onCancel,
+  onConfirm,
+  returnFocusTo,
+}: DeleteDialogProps) {
+  const dialogRef = useRef<HTMLDialogElement>(null)
+  const cancelRef = useRef<HTMLButtonElement>(null)
+
+  useEffect(() => {
+    const dialog = dialogRef.current
+    if (!dialog) return
+    if (!dialog.open) dialog.showModal()
+    cancelRef.current?.focus()
+    return () => {
+      if (dialog.open) dialog.close()
+      if (returnFocusTo?.isConnected) returnFocusTo.focus()
+    }
+    // マウント時に一度だけ開く
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  return (
+    <dialog
+      ref={dialogRef}
+      className="dialog"
+      role="alertdialog"
+      aria-modal="true"
+      aria-label="クエストの削除確認"
+      onCancel={(e) => {
+        e.preventDefault()
+        if (!deleting) onCancel()
+      }}
+    >
+      <p>
+        「{quest.name}」を削除しますか？
+        <br />
+        この操作は取り消せません。
+      </p>
+      <div className="dialog-actions">
+        <button
+          ref={cancelRef}
+          type="button"
+          className="data-button"
+          disabled={deleting}
+          onClick={onCancel}
+        >
+          キャンセル
+        </button>
+        <button
+          type="button"
+          className="data-button danger-button"
+          disabled={deleting}
+          onClick={onConfirm}
+        >
+          {deleting ? '削除中…' : '削除する'}
+        </button>
+      </div>
+    </dialog>
   )
 }
 
@@ -366,6 +579,16 @@ export default function App() {
   // 次の編集か保存成功まで消さない
   const [dateSaveError, setDateSaveError] = useState<string | null>(null)
   const [dataMessage, setDataMessage] = useState<string | null>(null)
+  // 編集中のクエストid（カード内に編集フォームを開く）
+  const [editingId, setEditingId] = useState<string | null>(null)
+  // 削除確認ダイアログの対象
+  const [deleteTarget, setDeleteTarget] = useState<Quest | null>(null)
+  const [deleting, setDeleting] = useState(false)
+  // 競合後の再取得中は操作を止める（古い画面の対象を新しい
+  // 世代で編集・削除しないため）
+  const [refreshing, setRefreshing] = useState(false)
+  // 削除ダイアログを閉じたときにフォーカスを戻す先
+  const [deleteTrigger, setDeleteTrigger] = useState<HTMLElement | null>(null)
   // 再取得のたびに進め、初期取得の古い応答を捨てる
   const stateEpochRef = useRef(0)
   // 保存リクエストの直列化用（古い値が後から届いて上書きしない）
@@ -381,6 +604,25 @@ export default function App() {
   // 合流させるための控え（再取得のスナップショットが作成前でも
   // 画面から消えないように）
   const pendingCreateCollectorsRef = useRef<Set<Quest[]>>(new Set())
+  // 再取得中に成功した更新・削除も同様に合流させる（古い
+  // スナップショットで成功済みの変更が巻き戻らないように）
+  interface MutationCollector {
+    updated: Map<string, Quest>
+    deleted: Set<string>
+  }
+  const pendingMutationCollectorsRef = useRef<Set<MutationCollector>>(new Set())
+  const recordMutation = (quest: Quest) => {
+    for (const collector of pendingMutationCollectorsRef.current) {
+      collector.updated.set(quest.id, quest)
+      collector.deleted.delete(quest.id)
+    }
+  }
+  const recordDeletion = (id: string) => {
+    for (const collector of pendingMutationCollectorsRef.current) {
+      collector.deleted.add(id)
+      collector.updated.delete(id)
+    }
+  }
 
   useEffect(() => {
     const controller = new AbortController()
@@ -438,6 +680,12 @@ export default function App() {
     const seq = ++refreshSeqRef.current
     const createdDuringRefresh: Quest[] = []
     pendingCreateCollectorsRef.current.add(createdDuringRefresh)
+    const mutationsDuringRefresh: MutationCollector = {
+      updated: new Map(),
+      deleted: new Set(),
+    }
+    pendingMutationCollectorsRef.current.add(mutationsDuringRefresh)
+    setRefreshing(true)
     try {
       const [data, total, date] = await Promise.all([
         fetchQuests(),
@@ -446,12 +694,18 @@ export default function App() {
       ])
       // 後から始まった再取得があるなら、そちらに任せて捨てる
       if (seq !== refreshSeqRef.current) return
-      // 再取得中に作成できたクエストは、スナップショットに
-      // 入っていなくても画面に残す（入っていれば重複させない）
-      const knownIds = new Set(data.map((q) => q.id))
+      // 再取得中に成功した作成・更新・削除をスナップショットへ
+      // 合流させる（成功済みの変更が古い取得結果で巻き戻らない）
+      const merged = data
+        .filter((q) => !mutationsDuringRefresh.deleted.has(q.id))
+        .map((q) => mutationsDuringRefresh.updated.get(q.id) ?? q)
+      const knownIds = new Set(merged.map((q) => q.id))
       setQuests([
-        ...data,
-        ...createdDuringRefresh.filter((q) => !knownIds.has(q.id)),
+        ...merged,
+        ...createdDuringRefresh.filter(
+          (q) =>
+            !knownIds.has(q.id) && !mutationsDuringRefresh.deleted.has(q.id),
+        ),
       ])
       setFameDirty(false)
       setFameTotal(total)
@@ -466,10 +720,17 @@ export default function App() {
       dateSaveEpochRef.current += 1
     } finally {
       pendingCreateCollectorsRef.current.delete(createdDuringRefresh)
+      pendingMutationCollectorsRef.current.delete(mutationsDuringRefresh)
+      if (seq === refreshSeqRef.current) setRefreshing(false)
     }
   }
 
   const handleConflict = () => {
+    // 置換前の対象への編集・削除確認は無効化する。再取得した
+    // 一覧から選び直してもらう（古いフォームの再保存で復元後の
+    // データを上書きしない）
+    setEditingId(null)
+    setDeleteTarget(null)
     // チェーンに積まれた未送信の名声・日付保存は、競合前の
     // 古い入力。再取得した値を上書きしないよう破棄する
     fameSaveEpochRef.current += 1
@@ -551,6 +812,7 @@ export default function App() {
     setUpdateError(null)
     request
       .then((updated) => {
+        recordMutation(updated)
         setQuests((prev) =>
           prev.map((q) => (q.id === updated.id ? updated : q)),
         )
@@ -579,7 +841,11 @@ export default function App() {
   }
 
   const handleDeliveryChange = (quest: Quest, delta: number) => {
-    applyUpdate(quest, updateQuestCollectedDelta(quest.id, delta))
+    if (!quest.delivery) return
+    applyUpdate(
+      quest,
+      updateQuestCollectedDelta(quest.id, delta, quest.delivery.item),
+    )
   }
 
   // 作成成功を一覧へ反映する。再取得の最中なら、その結果への
@@ -593,6 +859,52 @@ export default function App() {
     setQuests((prev) =>
       prev.some((q) => q.id === quest.id) ? prev : [...prev, quest],
     )
+  }
+
+  const handleEdited = (updated: Quest) => {
+    recordMutation(updated)
+    setQuests((prev) => prev.map((q) => (q.id === updated.id ? updated : q)))
+    // 保存待ちの間に別のクエストの編集へ移っていたら、その
+    // フォームは閉じない（未保存入力を破棄しない）
+    setEditingId((prev) => (prev === updated.id ? null : prev))
+  }
+
+  // 編集保存中は同じクエストを updating 扱いにし、個数・状態
+  // 変更や削除と直列化する
+  const handleEditSubmittingChange = (id: string, submitting: boolean) => {
+    setUpdatingIds((prev) => {
+      const next = new Set(prev)
+      if (submitting) {
+        next.add(id)
+      } else {
+        next.delete(id)
+      }
+      return next
+    })
+  }
+
+  const handleDeleteConfirm = async () => {
+    if (!deleteTarget || deleting) return
+    setDeleting(true)
+    setUpdateError(null)
+    try {
+      await deleteQuest(deleteTarget.id)
+      recordDeletion(deleteTarget.id)
+      setQuests((prev) => prev.filter((q) => q.id !== deleteTarget.id))
+      if (editingId === deleteTarget.id) setEditingId(null)
+      setDeleteTarget(null)
+    } catch (e: unknown) {
+      setDeleteTarget(null)
+      if (e instanceof ConflictError) {
+        handleConflict()
+      } else {
+        setUpdateError(
+          e instanceof Error ? e.message : 'クエストの削除に失敗しました',
+        )
+      }
+    } finally {
+      setDeleting(false)
+    }
   }
 
   const inProgress = quests.filter((q) => q.status === 'in_progress')
@@ -640,7 +952,7 @@ export default function App() {
               min={0}
               step={10}
               value={fameTotal}
-              disabled={fameUnavailable}
+              disabled={fameUnavailable || refreshing}
               onChange={(e) => {
                 setFameDirty(true)
                 setFameTotal(Number(e.target.value) || 0)
@@ -666,7 +978,7 @@ export default function App() {
               inputMode="numeric"
               placeholder="7/29"
               value={currentDate}
-              disabled={dateUnavailable}
+              disabled={dateUnavailable || refreshing}
               aria-invalid={dateInvalid}
               onChange={(e) => {
                 setDateSaveError(null)
@@ -709,7 +1021,11 @@ export default function App() {
         )}
         {updateError && <p className="error">{updateError}</p>}
         {!loading && !error && (
-          <QuestForm onCreate={handleCreate} onConflict={handleConflict} />
+          <QuestForm
+            onCreate={handleCreate}
+            onConflict={handleConflict}
+            disabled={refreshing}
+          />
         )}
         {!loading && !error && (
           <ul className="quest-list">
@@ -717,15 +1033,46 @@ export default function App() {
               <QuestCard
                 key={q.id}
                 quest={q}
-                updating={updatingIds.has(q.id)}
+                updating={
+                  updatingIds.has(q.id) || refreshing || editingId === q.id
+                }
                 daysRemaining={days}
                 onStatusChange={handleStatusChange}
                 onDeliveryChange={handleDeliveryChange}
-              />
+                onEditClick={(quest) =>
+                  setEditingId((prev) => (prev === quest.id ? null : quest.id))
+                }
+                onDeleteClick={(quest) => {
+                  setDeleteTrigger(document.activeElement as HTMLElement | null)
+                  setDeleteTarget(quest)
+                }}
+              >
+                {editingId === q.id && (
+                  <QuestForm
+                    initial={q}
+                    onEdited={handleEdited}
+                    onCancel={() =>
+                      setEditingId((prev) => (prev === q.id ? null : prev))
+                    }
+                    onConflict={handleConflict}
+                    disabled={refreshing}
+                    onEditSubmittingChange={handleEditSubmittingChange}
+                  />
+                )}
+              </QuestCard>
             ))}
           </ul>
         )}
       </main>
+      {deleteTarget && (
+        <DeleteDialog
+          quest={deleteTarget}
+          deleting={deleting}
+          onCancel={() => setDeleteTarget(null)}
+          onConfirm={() => void handleDeleteConfirm()}
+          returnFocusTo={deleteTrigger}
+        />
+      )}
     </div>
   )
 }

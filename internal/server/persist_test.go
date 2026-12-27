@@ -297,3 +297,34 @@ func TestPutRejectsTrailingData(t *testing.T) {
 		t.Errorf("date changed after rejected PUTs: %q", got)
 	}
 }
+
+// TestCreationRecordsRoundTrip: the idempotency ledger survives
+// a save/load cycle, and invalid ledger entries are rejected.
+func TestCreationRecordsRoundTrip(t *testing.T) {
+	st := seedState()
+	st.CreationRecords = []creationRecord{
+		recordOf(domain.Quest{
+			ID: "q-abc", Name: "台帳", Points: 10,
+			Delivery: &domain.Delivery{Item: "野菜", Required: 3, Collected: 2},
+		}),
+	}
+	data, err := json.Marshal(st)
+	if err != nil {
+		t.Fatalf("marshal state: %v", err)
+	}
+	got, err := decodeState(data)
+	if err != nil {
+		t.Fatalf("decodeState with ledger: %v", err)
+	}
+	if len(got.CreationRecords) != 1 || got.CreationRecords[0].ID != "q-abc" ||
+		got.CreationRecords[0].Delivery == nil ||
+		got.CreationRecords[0].Delivery.Required != 3 {
+		t.Errorf("ledger not preserved: %+v", got.CreationRecords)
+	}
+
+	invalid := `{"version":2,"fameTotal":0,"quests":[],"creationRecords":[` +
+		`{"id":"q-abc","name":"x","points":0},{"id":"q-abc","name":"y","points":0}]}`
+	if _, err := decodeState([]byte(invalid)); err == nil {
+		t.Errorf("duplicate ledger ids must be rejected")
+	}
+}

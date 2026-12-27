@@ -81,7 +81,9 @@ jobs:
           docker rm fqt
       - name: Smoke test (local mode serves frontend and health)
         run: |
-          docker run -d --name fqt -p 8080:8080 fame-quest-tracker
+          # 認証なしの既定待受はループバックのため、コンテナ外から
+          # 繋ぐスモークでは待受を明示する（CIの隔離環境内のみ）
+          docker run -d --name fqt -p 8080:8080 -e FQT_BIND_HOST=0.0.0.0 fame-quest-tracker
           for i in $(seq 1 15); do
             curl -fs localhost:8080/health && break
             sleep 1

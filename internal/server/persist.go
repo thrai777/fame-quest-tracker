@@ -37,6 +37,63 @@ type state struct {
 	CurrentDate string         `json:"currentDate"`
 	Generation  int64          `json:"generation"`
 	Quests      []domain.Quest `json:"quests"`
+	// CreationRecords is the idempotent-creation ledger: the
+	// content each idempotency-key creation was made with, kept
+	// separately from the (editable, deletable) quest itself so a
+	// retry after an edit still matches, and a retry after a
+	// delete does not resurrect the quest. Omitted when empty.
+	// Note: versions before the ledger existed reject documents
+	// that carry it (unknown field), so rolling back to such a
+	// version after an idempotent creation has been recorded
+	// requires restoring a pre-ledger state first.
+	CreationRecords []creationRecord `json:"creationRecords,omitempty"`
+}
+
+// creationRecord is one ledger entry: the quest id derived from
+// the idempotency key and the creation content to match retries
+// against. Status and collected count are not part of the
+// creation content (see sameCreateContent).
+type creationRecord struct {
+	ID       string          `json:"id"`
+	Name     string          `json:"name"`
+	Points   int             `json:"points"`
+	Route    string          `json:"route,omitempty"`
+	Deadline string          `json:"deadline,omitempty"`
+	Note     string          `json:"note,omitempty"`
+	Delivery *recordDelivery `json:"delivery,omitempty"`
+}
+
+type recordDelivery struct {
+	Item     string `json:"item"`
+	Required int    `json:"required"`
+}
+
+// asQuest rebuilds the creation-content quest for comparison.
+func (r creationRecord) asQuest() domain.Quest {
+	q := domain.Quest{
+		ID: r.ID, Name: r.Name, Points: r.Points, Route: r.Route,
+		Deadline: r.Deadline, Note: r.Note,
+	}
+	if r.Delivery != nil {
+		q.Delivery = &domain.Delivery{
+			Item: r.Delivery.Item, Required: r.Delivery.Required,
+		}
+	}
+	return q
+}
+
+// recordOf snapshots a quest's creation content for the ledger.
+func recordOf(q domain.Quest) creationRecord {
+	r := creationRecord{
+		ID: q.ID, Name: q.Name, Points: q.Points, Route: q.Route,
+		Deadline: q.Deadline, Note: q.Note,
+	}
+	if q.Delivery != nil {
+		r.Delivery = &recordDelivery{
+			Item: q.Delivery.Item, Required: q.Delivery.Required,
+		}
+	}
+	return r
 }
 
 func seedState() state {
@@ -61,6 +118,9 @@ type stateWire struct {
 	// and is rejected instead of being treated like an absent field
 	// (a version 1 document, which simply has no current date).
 	CurrentDate json.RawMessage `json:"currentDate"`
+	// Optional: documents written before the ledger existed have
+	// no creationRecords field.
+	CreationRecords []creationRecord `json:"creationRecords"`
 }
 
 // decodeState parses and validates a stored state document.
@@ -93,9 +153,10 @@ func decodeState(data []byte) (state, error) {
 		return state{}, fmt.Errorf("対応していないフォーマットバージョンです: %d", version)
 	}
 	st := state{
-		Version:   stateVersion,
-		FameTotal: *wire.FameTotal,
-		Quests:    *wire.Quests,
+		Version:         stateVersion,
+		FameTotal:       *wire.FameTotal,
+		Quests:          *wire.Quests,
+		CreationRecords: wire.CreationRecords,
 	}
 	if wire.CurrentDate != nil {
 		// Unmarshaling null into a string is a silent no-op, so
@@ -215,6 +276,22 @@ func (st *state) validate() error {
 	}
 	if st.Quests == nil {
 		st.Quests = []domain.Quest{}
+	}
+	seenRecords := make(map[string]bool, len(st.CreationRecords))
+	for _, r := range st.CreationRecords {
+		if !questIDPattern.MatchString(r.ID) {
+			return fmt.Errorf("作成記録の id が不正です: %q", r.ID)
+		}
+		if seenRecords[r.ID] {
+			return fmt.Errorf("作成記録の id が重複しています: %s", r.ID)
+		}
+		seenRecords[r.ID] = true
+		if r.Name == "" || r.Points < 0 {
+			return fmt.Errorf("作成記録が不正です: %s", r.ID)
+		}
+		if r.Delivery != nil && (r.Delivery.Item == "" || r.Delivery.Required <= 0) {
+			return fmt.Errorf("作成記録の delivery が不正です: %s", r.ID)
+		}
 	}
 	seen := make(map[string]bool, len(st.Quests))
 	for i := range st.Quests {

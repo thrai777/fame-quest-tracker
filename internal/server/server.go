@@ -25,13 +25,17 @@ const maxPatchBodyBytes = 4096
 // Server serves the API. State is kept in memory and, when storage
 // is configured, persisted through it on every change.
 type Server struct {
-	mu           sync.RWMutex
-	quests       []domain.Quest
-	fameTotal    int
-	currentDate  string // in-game date "month/day", empty when unset
-	generation   int64
-	store        storage // nil means in-memory only
-	storeVersion int64   // version of the state as loaded from store
+	mu     sync.RWMutex
+	quests []domain.Quest
+	// creationRecords is the idempotent-creation ledger (see
+	// state.CreationRecords): creation content by derived quest
+	// id, surviving edits and deletion of the quest itself.
+	creationRecords []creationRecord
+	fameTotal       int
+	currentDate     string // in-game date "month/day", empty when unset
+	generation      int64
+	store           storage // nil means in-memory only
+	storeVersion    int64   // version of the state as loaded from store
 	// needsResync is set when a save failed and reloading from
 	// storage failed too: memory may hold a change that was
 	// reported as failed (or miss one whose commit actually
@@ -64,23 +68,25 @@ func newWithStorage(store storage) (*Server, error) {
 		return nil, err
 	}
 	return &Server{
-		quests:       st.Quests,
-		fameTotal:    st.FameTotal,
-		currentDate:  st.CurrentDate,
-		generation:   st.Generation,
-		store:        store,
-		storeVersion: version,
+		quests:          st.Quests,
+		creationRecords: st.CreationRecords,
+		fameTotal:       st.FameTotal,
+		currentDate:     st.CurrentDate,
+		generation:      st.Generation,
+		store:           store,
+		storeVersion:    version,
 	}, nil
 }
 
 // currentState snapshots the in-memory state. Callers must hold s.mu.
 func (s *Server) currentState() state {
 	return state{
-		Version:     stateVersion,
-		FameTotal:   s.fameTotal,
-		CurrentDate: s.currentDate,
-		Generation:  s.generation,
-		Quests:      s.quests,
+		Version:         stateVersion,
+		FameTotal:       s.fameTotal,
+		CurrentDate:     s.currentDate,
+		Generation:      s.generation,
+		Quests:          s.quests,
+		CreationRecords: s.creationRecords,
 	}
 }
 
@@ -97,7 +103,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /health", s.handleHealth)
 	mux.HandleFunc("GET /api/quests", s.handleListQuests)
 	mux.HandleFunc("POST /api/quests", s.handleCreateQuest)
+	mux.HandleFunc("PUT /api/quests/{id}", s.handleEditQuest)
 	mux.HandleFunc("PATCH /api/quests/{id}", s.handleUpdateQuest)
+	mux.HandleFunc("POST /api/quests/{id}/collected-delta", s.handleCollectedDelta)
+	mux.HandleFunc("DELETE /api/quests/{id}", s.handleDeleteQuest)
 	mux.HandleFunc("GET /api/fame", s.handleGetFame)
 	mux.HandleFunc("PUT /api/fame", s.handlePutFame)
 	mux.HandleFunc("GET /api/date", s.handleGetDate)
@@ -157,6 +166,7 @@ func (s *Server) saveLocked() error {
 // just loaded from storage. Callers must hold s.mu.
 func (s *Server) adoptLoadedLocked(st state, version int64) {
 	s.quests, s.fameTotal = st.Quests, st.FameTotal
+	s.creationRecords = st.CreationRecords
 	s.currentDate, s.generation = st.CurrentDate, st.Generation
 	s.storeVersion = version
 	s.needsResync = false
@@ -343,6 +353,21 @@ func sameCreateContent(existing, requested domain.Quest) bool {
 	return true
 }
 
+// maxCreationRecords bounds the ledger. Retries are expected
+// shortly after the original creation, so pruning the oldest
+// entries past this many cannot resurrect anything in practice;
+// without a bound the state document would grow forever.
+const maxCreationRecords = 500
+
+// appendCreationRecordLocked adds a ledger entry, pruning the
+// oldest past maxCreationRecords. Callers must hold s.mu.
+func (s *Server) appendCreationRecordLocked(record creationRecord) {
+	s.creationRecords = append(s.creationRecords, record)
+	if len(s.creationRecords) > maxCreationRecords {
+		s.creationRecords = s.creationRecords[len(s.creationRecords)-maxCreationRecords:]
+	}
+}
+
 // newQuestID returns a random quest id ("q-" plus 16 hex digits)
 // that satisfies questIDPattern. Callers check it against the
 // existing ids; 64 random bits make a collision practically
@@ -433,22 +458,53 @@ func (s *Server) handleCreateQuest(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.IdempotencyKey != nil {
 		quest.ID = idempotentQuestID(*req.IdempotencyKey)
+		// Match the retry against the creation ledger, not the
+		// current quest: the quest may since have been edited
+		// (its current content no longer equals the creation
+		// content) or deleted (recreating it would resurrect a
+		// quest someone deliberately removed).
+		for _, record := range s.creationRecords {
+			if record.ID != quest.ID {
+				continue
+			}
+			s.setGenerationHeader(w)
+			if !sameCreateContent(record.asQuest(), quest) {
+				writeError(w, http.StatusConflict,
+					"同じ idempotencyKey で異なる内容が登録されています")
+				return
+			}
+			for _, existing := range s.quests {
+				if existing.ID == quest.ID {
+					writeJSON(w, http.StatusOK, existing)
+					return
+				}
+			}
+			// Created before, deleted since: do not resurrect.
+			writeError(w, http.StatusConflict,
+				"このクエストは作成後に削除されています。再読み込みしてください")
+			return
+		}
 		for _, existing := range s.quests {
 			if existing.ID != quest.ID {
 				continue
 			}
-			// A retry of a creation whose result was unknown
-			// (lost response, ambiguous commit): return the
-			// quest that is already there instead of adding a
-			// duplicate. The same key with different content is
-			// a client bug, not a retry.
+			// No ledger entry: created by a version before the
+			// ledger existed (or a practically impossible id
+			// collision). Match against the current quest as
+			// before, and backfill the ledger on a match so
+			// later edits/deletion are covered.
 			s.setGenerationHeader(w)
-			if sameCreateContent(existing, quest) {
-				writeJSON(w, http.StatusOK, existing)
-			} else {
+			if !sameCreateContent(existing, quest) {
 				writeError(w, http.StatusConflict,
 					"同じ idempotencyKey で異なる内容が登録されています")
+				return
 			}
+			s.appendCreationRecordLocked(recordOf(quest))
+			if err := s.saveLocked(); err != nil {
+				writeSaveError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, existing)
 			return
 		}
 	} else {
@@ -473,6 +529,9 @@ func (s *Server) handleCreateQuest(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.quests = append(s.quests, quest)
+	if req.IdempotencyKey != nil {
+		s.appendCreationRecordLocked(recordOf(quest))
+	}
 	if err := s.saveLocked(); err != nil {
 		s.setGenerationHeader(w)
 		writeSaveError(w, err)
@@ -482,16 +541,53 @@ func (s *Server) handleCreateQuest(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, quest)
 }
 
-// updateQuestRequest is the body of PATCH /api/quests/{id}.
-// All fields are optional, but at least one must be present:
-// status changes the quest status, collected sets the delivered
-// count of a delivery quest (clamped to [0, required]), and
-// collectedDelta moves the delivered count relative to the current
-// server-side value. collected and collectedDelta are exclusive.
-type updateQuestRequest struct {
-	Status         *domain.Status `json:"status"`
-	Collected      *int           `json:"collected"`
-	CollectedDelta *int           `json:"collectedDelta"`
+// optional distinguishes a field that is absent from one that is
+// present with a zero value or an explicit null. PATCH needs all
+// three: absent means "leave unchanged", a present zero value
+// (points 0, route "") is a real edit, and null is rejected for
+// every field except delivery, where it removes the delivery.
+type optional[T any] struct {
+	set   bool
+	null  bool
+	value T
+}
+
+func (o *optional[T]) UnmarshalJSON(data []byte) error {
+	// Reset first: a duplicated field in the body decodes into
+	// the same optional twice, and the last occurrence must win
+	// outright (e.g. {"delivery":null,"delivery":{...}} is an
+	// edit, not a removal left over from the first occurrence).
+	o.set = true
+	o.null = false
+	var zero T
+	o.value = zero
+	if string(data) == "null" {
+		o.null = true
+		return nil
+	}
+	return json.Unmarshal(data, &o.value)
+}
+
+// deliveryEdit is the delivery object of an edit (PUT) body. Pointer
+// fields distinguish missing/null from a present value, as in
+// createQuestRequest. collected is not accepted: the count is
+// preserved (clamped to the new required) when a delivery is
+// edited, and moved through the count endpoints instead.
+type deliveryEdit struct {
+	Item     *string `json:"item"`
+	Required *int    `json:"required"`
+}
+
+// UnmarshalJSON decodes strictly so unknown fields (collected
+// included) are rejected, matching the top-level strict decode.
+func (d *deliveryEdit) UnmarshalJSON(data []byte) error {
+	type plain deliveryEdit
+	var p plain
+	if err := decodeStrictJSON(data, &p); err != nil {
+		return err
+	}
+	*d = deliveryEdit(p)
+	return nil
 }
 
 // readBodyLimited reads the whole body, rejecting anything over
@@ -499,6 +595,19 @@ type updateQuestRequest struct {
 // over-limit body is detected) instead of decoding straight from
 // the stream matters: Decode stops after the first JSON value, so
 // trailing bytes past the limit would otherwise slip through.
+func readBodyLimited(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, bool) {
+	body, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "リクエストボディが不正です")
+		return nil, false
+	}
+	if int64(len(body)) > limit {
+		writeError(w, http.StatusBadRequest, "リクエストボディが大きすぎます")
+		return nil, false
+	}
+	return body, true
+}
+
 // decodeStrictJSON decodes one JSON value from body into v,
 // rejecting unknown fields and any trailing data after the value.
 func decodeStrictJSON(body []byte, v any) error {
@@ -513,39 +622,270 @@ func decodeStrictJSON(body []byte, v any) error {
 	return nil
 }
 
-func readBodyLimited(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, bool) {
-	body, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
-	if err != nil {
+// editQuestRequest is the body of PUT /api/quests/{id}: the
+// quest's content fields, all optional, at least one present.
+// Only the fields present are rewritten; deadline "" clears the
+// deadline and delivery null removes the delivery. Editing a
+// delivery keeps the collected count, clamped to the new
+// required. Status and the collected count are not editable
+// here (PATCH / collected-delta own those).
+//
+// Base optionally carries the values the editor saw for the
+// fields being changed. When present, the server checks them
+// against the current quest and answers 409 on a mismatch, so
+// two tabs editing the same field cannot silently overwrite
+// each other (the web UI sends only changed fields, each with
+// its base value).
+//
+// Editing lives on PUT, not PATCH, on purpose: an older version
+// still serving during a rollout ignores unknown PATCH fields
+// and would answer 200 while applying only part of the request,
+// whereas it has no PUT route and fails closed with 405.
+type editQuestRequest struct {
+	Name     optional[string]       `json:"name"`
+	Points   optional[int]          `json:"points"`
+	Route    optional[string]       `json:"route"`
+	Deadline optional[string]       `json:"deadline"`
+	Note     optional[string]       `json:"note"`
+	Delivery optional[deliveryEdit] `json:"delivery"`
+	Base     *editBase              `json:"base"`
+}
+
+// editBase mirrors the edit fields for the conflict check.
+// Delivery null means "there was no delivery when editing
+// started".
+type editBase struct {
+	Name     optional[string]       `json:"name"`
+	Points   optional[int]          `json:"points"`
+	Route    optional[string]       `json:"route"`
+	Deadline optional[string]       `json:"deadline"`
+	Note     optional[string]       `json:"note"`
+	Delivery optional[deliveryEdit] `json:"delivery"`
+}
+
+// UnmarshalJSON decodes strictly, like deliveryEdit.
+func (b *editBase) UnmarshalJSON(data []byte) error {
+	type plain editBase
+	var p plain
+	if err := decodeStrictJSON(data, &p); err != nil {
+		return err
+	}
+	*b = editBase(p)
+	return nil
+}
+
+func (req *editQuestRequest) anySet() bool {
+	return req.Name.set || req.Points.set || req.Route.set ||
+		req.Deadline.set || req.Note.set || req.Delivery.set
+}
+
+// baseMatches reports whether every base value present still
+// equals the quest's current value. The delivery comparison
+// covers item/required only; the collected count may move
+// freely while editing.
+func (b *editBase) matches(q domain.Quest) bool {
+	if b == nil {
+		return true
+	}
+	if b.Name.set && (b.Name.null || b.Name.value != q.Name) {
+		return false
+	}
+	if b.Points.set && (b.Points.null || b.Points.value != q.Points) {
+		return false
+	}
+	if b.Route.set && (b.Route.null || b.Route.value != q.Route) {
+		return false
+	}
+	if b.Deadline.set && (b.Deadline.null || b.Deadline.value != q.Deadline) {
+		return false
+	}
+	if b.Note.set && (b.Note.null || b.Note.value != q.Note) {
+		return false
+	}
+	if b.Delivery.set {
+		if b.Delivery.null {
+			return q.Delivery == nil
+		}
+		d := b.Delivery.value
+		if q.Delivery == nil || d.Item == nil || d.Required == nil ||
+			*d.Item != q.Delivery.Item || *d.Required != q.Delivery.Required {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Server) handleEditQuest(w http.ResponseWriter, r *http.Request) {
+	body, ok := readBodyLimited(w, r, maxPatchBodyBytes)
+	if !ok {
+		return
+	}
+	var req editQuestRequest
+	if err := decodeStrictJSON(body, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "リクエストボディが不正です")
-		return nil, false
+		return
 	}
-	if int64(len(body)) > limit {
-		writeError(w, http.StatusBadRequest, "リクエストボディが大きすぎます")
-		return nil, false
+	if !req.anySet() {
+		writeError(w, http.StatusBadRequest, "変更内容がありません")
+		return
 	}
-	return body, true
+	// Explicit null is only meaningful for delivery (removal);
+	// anywhere else it is a client bug, not "leave unchanged".
+	if req.Name.null || req.Points.null || req.Route.null ||
+		req.Deadline.null || req.Note.null {
+		writeError(w, http.StatusBadRequest, "null は指定できません")
+		return
+	}
+	if req.Name.set && req.Name.value == "" {
+		writeError(w, http.StatusBadRequest, "name が必要です")
+		return
+	}
+	if req.Points.set && req.Points.value < 0 {
+		writeError(w, http.StatusBadRequest, "points が不正です")
+		return
+	}
+	deadline := ""
+	if req.Deadline.set && req.Deadline.value != "" {
+		d, valid := domain.ParseGameDate(req.Deadline.value)
+		if !valid {
+			writeError(w, http.StatusBadRequest, "deadline が不正です（例: 9/1）")
+			return
+		}
+		deadline = d.String()
+	}
+	if req.Delivery.set && !req.Delivery.null {
+		d := req.Delivery.value
+		if d.Item == nil || *d.Item == "" ||
+			d.Required == nil || *d.Required < 1 {
+			writeError(w, http.StatusBadRequest, "delivery が不正です")
+			return
+		}
+	}
+	// Postgres jsonb cannot store NUL characters; reject them
+	// here (400) instead of failing the save (500).
+	for _, field := range []optional[string]{req.Name, req.Route, req.Note} {
+		if field.set && strings.ContainsRune(field.value, '\x00') {
+			writeError(w, http.StatusBadRequest, "制御文字 (NUL) は使えません")
+			return
+		}
+	}
+	if req.Delivery.set && !req.Delivery.null &&
+		strings.ContainsRune(*req.Delivery.value.Item, '\x00') {
+		writeError(w, http.StatusBadRequest, "制御文字 (NUL) は使えません")
+		return
+	}
+
+	id := r.PathValue("id")
+	if !s.lockForMutation(w) {
+		return
+	}
+	defer s.mu.Unlock()
+	if !s.checkGenerationLocked(w, r) {
+		return
+	}
+	for i := range s.quests {
+		if s.quests[i].ID != id {
+			continue
+		}
+		if !req.Base.matches(s.quests[i]) {
+			s.setGenerationHeader(w)
+			writeError(w, http.StatusConflict,
+				"クエストが別の画面で更新されています。再読み込みしてください")
+			return
+		}
+		quest := s.quests[i]
+		if quest.Delivery != nil {
+			d := *quest.Delivery
+			quest.Delivery = &d
+		}
+		if req.Name.set {
+			quest.Name = req.Name.value
+		}
+		if req.Points.set {
+			quest.Points = req.Points.value
+		}
+		if req.Route.set {
+			quest.Route = req.Route.value
+		}
+		if req.Deadline.set {
+			quest.Deadline = deadline
+		}
+		if req.Note.set {
+			quest.Note = req.Note.value
+		}
+		if req.Delivery.set {
+			if req.Delivery.null {
+				quest.Delivery = nil
+			} else {
+				// Editing a delivery keeps the collected count,
+				// clamped to the new required; adding one to a
+				// quest that had none starts at 0.
+				collected := 0
+				if quest.Delivery != nil {
+					collected = quest.Delivery.Collected
+				}
+				quest.Delivery = &domain.Delivery{
+					Item:     *req.Delivery.value.Item,
+					Required: *req.Delivery.value.Required,
+				}
+				quest.Delivery.SetCollected(collected)
+			}
+		}
+		s.quests[i] = quest
+		if err := s.saveLocked(); err != nil {
+			s.setGenerationHeader(w)
+			writeSaveError(w, err)
+			return
+		}
+		s.setGenerationHeader(w)
+		writeJSON(w, http.StatusOK, cloneQuests(s.quests[i : i+1])[0])
+		return
+	}
+	s.setGenerationHeader(w)
+	writeError(w, http.StatusNotFound, "クエストが見つかりません")
+}
+
+// updateQuestRequest is the body of PATCH /api/quests/{id}:
+// status and collected count only, the contract older versions
+// already implement, so a mixed-version rollout cannot apply
+// half of a newer request. Content editing is PUT (above) and
+// item-bound count moves are POST .../collected-delta (below).
+// collected sets the count (clamped to [0, required]) and
+// collectedDelta moves it relative to the current server-side
+// value; the two are exclusive.
+type updateQuestRequest struct {
+	Status         optional[domain.Status] `json:"status"`
+	Collected      optional[int]           `json:"collected"`
+	CollectedDelta optional[int]           `json:"collectedDelta"`
+}
+
+func (req *updateQuestRequest) anySet() bool {
+	return req.Status.set || req.Collected.set || req.CollectedDelta.set
 }
 
 func (s *Server) handleUpdateQuest(w http.ResponseWriter, r *http.Request) {
-
 	body, ok := readBodyLimited(w, r, maxPatchBodyBytes)
 	if !ok {
 		return
 	}
 	var req updateQuestRequest
-	if err := json.Unmarshal(body, &req); err != nil {
+	if err := decodeStrictJSON(body, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "リクエストボディが不正です")
 		return
 	}
-	if req.Status == nil && req.Collected == nil && req.CollectedDelta == nil {
+	if !req.anySet() {
 		writeError(w, http.StatusBadRequest, "変更内容がありません")
 		return
 	}
-	if req.Collected != nil && req.CollectedDelta != nil {
+	if req.Status.null || req.Collected.null || req.CollectedDelta.null {
+		writeError(w, http.StatusBadRequest, "null は指定できません")
+		return
+	}
+	if req.Collected.set && req.CollectedDelta.set {
 		writeError(w, http.StatusBadRequest, "collected と collectedDelta は同時に指定できません")
 		return
 	}
-	if req.Status != nil && !req.Status.Valid() {
+	if req.Status.set && !req.Status.value.Valid() {
 		writeError(w, http.StatusBadRequest, "status が不正です")
 		return
 	}
@@ -562,25 +902,129 @@ func (s *Server) handleUpdateQuest(w http.ResponseWriter, r *http.Request) {
 		if s.quests[i].ID != id {
 			continue
 		}
-		if (req.Collected != nil || req.CollectedDelta != nil) && s.quests[i].Delivery == nil {
-			writeError(w, http.StatusBadRequest, "納品クエストではありません")
-			return
+		quest := s.quests[i]
+		if quest.Delivery != nil {
+			d := *quest.Delivery
+			quest.Delivery = &d
 		}
-		if req.Collected != nil {
-			s.quests[i].Delivery.SetCollected(*req.Collected)
-		} else if req.CollectedDelta != nil {
-			s.quests[i].Delivery.AddCollected(*req.CollectedDelta)
+		if req.Collected.set || req.CollectedDelta.set {
+			if quest.Delivery == nil {
+				writeError(w, http.StatusBadRequest, "納品クエストではありません")
+				return
+			}
+			if req.Collected.set {
+				quest.Delivery.SetCollected(req.Collected.value)
+			} else {
+				quest.Delivery.AddCollected(req.CollectedDelta.value)
+			}
 		}
-		if req.Status != nil {
-			s.quests[i].Status = *req.Status
+		if req.Status.set {
+			quest.Status = req.Status.value
 		}
+		s.quests[i] = quest
 		if err := s.saveLocked(); err != nil {
 			s.setGenerationHeader(w)
 			writeSaveError(w, err)
 			return
 		}
 		s.setGenerationHeader(w)
-		writeJSON(w, http.StatusOK, s.quests[i])
+		writeJSON(w, http.StatusOK, cloneQuests(s.quests[i : i+1])[0])
+		return
+	}
+	s.setGenerationHeader(w)
+	writeError(w, http.StatusNotFound, "クエストが見つかりません")
+}
+
+// collectedDeltaRequest is the body of
+// POST /api/quests/{id}/collected-delta. Item binds the move to
+// the delivery the caller was looking at: if another tab edited
+// the delivery item in the meantime, the move is a 409 instead
+// of silently applying to the new item.
+type collectedDeltaRequest struct {
+	Delta *int    `json:"delta"`
+	Item  *string `json:"item"`
+}
+
+func (s *Server) handleCollectedDelta(w http.ResponseWriter, r *http.Request) {
+	body, ok := readBodyLimited(w, r, maxPatchBodyBytes)
+	if !ok {
+		return
+	}
+	var req collectedDeltaRequest
+	if err := decodeStrictJSON(body, &req); err != nil ||
+		req.Delta == nil || req.Item == nil || *req.Item == "" {
+		writeError(w, http.StatusBadRequest, "リクエストボディが不正です")
+		return
+	}
+
+	id := r.PathValue("id")
+	if !s.lockForMutation(w) {
+		return
+	}
+	defer s.mu.Unlock()
+	if !s.checkGenerationLocked(w, r) {
+		return
+	}
+	for i := range s.quests {
+		if s.quests[i].ID != id {
+			continue
+		}
+		quest := s.quests[i]
+		if quest.Delivery == nil {
+			writeError(w, http.StatusBadRequest, "納品クエストではありません")
+			return
+		}
+		if quest.Delivery.Item != *req.Item {
+			s.setGenerationHeader(w)
+			writeError(w, http.StatusConflict,
+				"納品物が別の画面で変更されています。再読み込みしてください")
+			return
+		}
+		d := *quest.Delivery
+		quest.Delivery = &d
+		quest.Delivery.AddCollected(*req.Delta)
+		s.quests[i] = quest
+		if err := s.saveLocked(); err != nil {
+			s.setGenerationHeader(w)
+			writeSaveError(w, err)
+			return
+		}
+		s.setGenerationHeader(w)
+		writeJSON(w, http.StatusOK, cloneQuests(s.quests[i : i+1])[0])
+		return
+	}
+	s.setGenerationHeader(w)
+	writeError(w, http.StatusNotFound, "クエストが見つかりません")
+}
+
+// handleDeleteQuest removes a quest. Deleting an id that is
+// already gone is a 404, not a silent success, so a stale screen
+// (or a double delete) surfaces instead of looking applied. The
+// generation check runs first, so a delete from a screen loaded
+// before a whole-state replacement is a 409 even when the id
+// happens to exist in the replaced state.
+func (s *Server) handleDeleteQuest(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !s.lockForMutation(w) {
+		return
+	}
+	defer s.mu.Unlock()
+	if !s.checkGenerationLocked(w, r) {
+		return
+	}
+	for i := range s.quests {
+		if s.quests[i].ID != id {
+			continue
+		}
+		deleted := cloneQuests(s.quests[i : i+1])[0]
+		s.quests = append(s.quests[:i], s.quests[i+1:]...)
+		if err := s.saveLocked(); err != nil {
+			s.setGenerationHeader(w)
+			writeSaveError(w, err)
+			return
+		}
+		s.setGenerationHeader(w)
+		writeJSON(w, http.StatusOK, deleted)
 		return
 	}
 	s.setGenerationHeader(w)
