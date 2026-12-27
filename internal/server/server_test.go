@@ -513,3 +513,227 @@ func TestGenerationCheckOnMutations(t *testing.T) {
 		t.Errorf("missing generation: expected 200, got %d", rec.Code)
 	}
 }
+
+func decodeQuest(t *testing.T, rec *httptest.ResponseRecorder) domain.Quest {
+	t.Helper()
+	var quest domain.Quest
+	if err := json.NewDecoder(rec.Body).Decode(&quest); err != nil {
+		t.Fatalf("decode quest response: %v", err)
+	}
+	return quest
+}
+
+func TestEditQuestFields(t *testing.T) {
+	s := New(domain.SeedQuests())
+	target := domain.SeedQuests()[0] // 永遠の愛の花束 130pt 期日9/1 メモあり
+
+	rec := patchQuest(t, s, target.ID,
+		`{"name":"永遠の愛の花束（改）","points":0,"route":"","deadline":"","note":""}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body)
+	}
+	updated := decodeQuest(t, rec)
+	// present zero values are real edits: points 0, cleared
+	// route/deadline/note. Status is untouched.
+	if updated.Name != "永遠の愛の花束（改）" || updated.Points != 0 ||
+		updated.Route != "" || updated.Deadline != "" || updated.Note != "" {
+		t.Errorf("unexpected edited quest: %+v", updated)
+	}
+	if updated.Status != target.Status {
+		t.Errorf("status must be unchanged, got %q", updated.Status)
+	}
+
+	// Deadline is normalized like creation.
+	rec = patchQuest(t, s, target.ID, `{"deadline":"09/01"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body)
+	}
+	if got := decodeQuest(t, rec).Deadline; got != "9/1" {
+		t.Errorf("deadline not normalized: %q", got)
+	}
+}
+
+func TestEditQuestDelivery(t *testing.T) {
+	s := New(domain.SeedQuests()) // サラミス 16/30
+
+	// Editing item/required keeps the collected count.
+	rec := patchQuest(t, s, deliveryQuestID(),
+		`{"delivery":{"item":"新鮮な野菜","required":40}}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body)
+	}
+	updated := decodeQuest(t, rec)
+	if updated.Delivery == nil || updated.Delivery.Item != "新鮮な野菜" ||
+		updated.Delivery.Required != 40 || updated.Delivery.Collected != 16 {
+		t.Errorf("unexpected delivery after edit: %+v", updated.Delivery)
+	}
+
+	// Shrinking required below collected clamps the count.
+	rec = patchQuest(t, s, deliveryQuestID(),
+		`{"delivery":{"item":"新鮮な野菜","required":10}}`)
+	if got := decodeQuest(t, rec).Delivery.Collected; got != 10 {
+		t.Errorf("collected must clamp to new required: got %d", got)
+	}
+
+	// Delivery edit and count change together: the count moves
+	// against the new required.
+	rec = patchQuest(t, s, deliveryQuestID(),
+		`{"delivery":{"item":"野菜","required":30},"collectedDelta":5}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body)
+	}
+	if got := decodeQuest(t, rec).Delivery.Collected; got != 15 {
+		t.Errorf("expected collected 15 (10+5), got %d", got)
+	}
+
+	// delivery null removes the delivery.
+	rec = patchQuest(t, s, deliveryQuestID(), `{"delivery":null}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body)
+	}
+	if got := decodeQuest(t, rec).Delivery; got != nil {
+		t.Errorf("delivery must be removed, got %+v", got)
+	}
+
+	// Adding a delivery to a quest that had none starts at 0.
+	plain := domain.SeedQuests()[0]
+	rec = patchQuest(t, s, plain.ID, `{"delivery":{"item":"リナリア","required":1}}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body)
+	}
+	updated = decodeQuest(t, rec)
+	if updated.Delivery == nil || updated.Delivery.Collected != 0 {
+		t.Errorf("new delivery must start at 0: %+v", updated.Delivery)
+	}
+}
+
+func TestEditQuestInvalid(t *testing.T) {
+	cases := map[string]string{
+		"empty name":              `{"name":""}`,
+		"null name":               `{"name":null}`,
+		"null points":             `{"points":null}`,
+		"null status":             `{"status":null}`,
+		"negative points":         `{"points":-1}`,
+		"invalid deadline":        `{"deadline":"13/1"}`,
+		"unknown field":           `{"id":"other"}`,
+		"delivery no item":        `{"delivery":{"required":3}}`,
+		"delivery empty item":     `{"delivery":{"item":"","required":3}}`,
+		"delivery required zero":  `{"delivery":{"item":"野菜","required":0}}`,
+		"delivery collected":      `{"delivery":{"item":"野菜","required":3,"collected":1}}`,
+		"remove delivery + count": `{"delivery":null,"collected":1}`,
+		"remove delivery + delta": `{"delivery":null,"collectedDelta":1}`,
+		"NUL in name":             "{\"name\":\"a\\u0000b\"}",
+		"NUL in delivery item":    "{\"delivery\":{\"item\":\"a\\u0000b\",\"required\":3}}",
+		"trailing data":           `{"name":"x"} {}`,
+	}
+	for name, body := range cases {
+		t.Run(name, func(t *testing.T) {
+			s := New(domain.SeedQuests())
+			before := cloneQuests(s.quests)
+			rec := patchQuest(t, s, deliveryQuestID(), body)
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("expected 400, got %d: %s", rec.Code, rec.Body)
+			}
+			for i := range before {
+				if s.quests[i].Name != before[i].Name ||
+					(s.quests[i].Delivery == nil) != (before[i].Delivery == nil) {
+					t.Errorf("invalid edit must not change the quest")
+				}
+			}
+		})
+	}
+}
+
+func TestEditQuestNotFound(t *testing.T) {
+	s := New(domain.SeedQuests())
+	rec := patchQuest(t, s, "no-such-quest", `{"name":"x"}`)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404, got %d", rec.Code)
+	}
+}
+
+func deleteQuest(t *testing.T, s *Server, id string) *httptest.ResponseRecorder {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodDelete, "/api/quests/"+id, nil)
+	s.Handler().ServeHTTP(rec, req)
+	return rec
+}
+
+func TestDeleteQuest(t *testing.T) {
+	s := New(domain.SeedQuests())
+	target := domain.SeedQuests()[0]
+
+	rec := deleteQuest(t, s, target.ID)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body)
+	}
+	if deleted := decodeQuest(t, rec); deleted.ID != target.ID {
+		t.Errorf("expected deleted quest %q, got %+v", target.ID, deleted)
+	}
+	if len(s.quests) != len(domain.SeedQuests())-1 {
+		t.Fatalf("expected %d quests left, got %d",
+			len(domain.SeedQuests())-1, len(s.quests))
+	}
+
+	// Deleting again is a 404, and the list no longer shows it.
+	if rec := deleteQuest(t, s, target.ID); rec.Code != http.StatusNotFound {
+		t.Errorf("second delete: expected 404, got %d", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/quests", nil)
+	s.Handler().ServeHTTP(rec, req)
+	var quests []domain.Quest
+	if err := json.NewDecoder(rec.Body).Decode(&quests); err != nil {
+		t.Fatalf("decode quests response: %v", err)
+	}
+	for _, q := range quests {
+		if q.ID == target.ID {
+			t.Errorf("deleted quest still listed")
+		}
+	}
+}
+
+func TestDeleteQuestNotFound(t *testing.T) {
+	s := New(domain.SeedQuests())
+	rec := deleteQuest(t, s, "no-such-quest")
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404, got %d", rec.Code)
+	}
+	if len(s.quests) != len(domain.SeedQuests()) {
+		t.Errorf("failed delete must not remove a quest")
+	}
+}
+
+// TestEditAndDeleteGenerationCheck covers the stale-screen guard
+// for the new mutations: a screen loaded before a whole-state
+// replacement gets 409 for both edit and delete, changing nothing.
+func TestEditAndDeleteGenerationCheck(t *testing.T) {
+	s := New(domain.SeedQuests())
+	s.generation = 7
+	target := domain.SeedQuests()[0]
+
+	rec := requestWithGeneration(t, s, http.MethodPatch,
+		"/api/quests/"+target.ID, `{"name":"置換前の画面から"}`, "6")
+	if rec.Code != http.StatusConflict {
+		t.Errorf("stale edit: expected 409, got %d", rec.Code)
+	}
+	rec = requestWithGeneration(t, s, http.MethodDelete,
+		"/api/quests/"+target.ID, "", "6")
+	if rec.Code != http.StatusConflict {
+		t.Errorf("stale delete: expected 409, got %d", rec.Code)
+	}
+	if len(s.quests) != len(domain.SeedQuests()) ||
+		s.quests[0].Name != target.Name {
+		t.Errorf("stale edit/delete must change nothing")
+	}
+
+	rec = requestWithGeneration(t, s, http.MethodDelete,
+		"/api/quests/"+target.ID, "", "7")
+	if rec.Code != http.StatusOK {
+		t.Errorf("matching generation delete: expected 200, got %d", rec.Code)
+	}
+	if got := rec.Header().Get(generationHeader); got != "7" {
+		t.Errorf("delete generation header = %q; want 7", got)
+	}
+}

@@ -232,4 +232,52 @@ test.describe.serial('主要フロー', () => {
     await expect(badge).toHaveText('あと32日')
     await expect(badge).toHaveClass(/deadline-ok/)
   })
+  test('クエストを編集・削除できる', async ({ page }) => {
+    await page.goto('/')
+
+    // 編集フォームを開いて名前・ポイント・期日を変更する
+    const editedName = `${createdName}（編集済み）`
+    await page.getByRole('button', { name: `${createdName}を編集` }).click()
+    const card = questCard(page, createdName)
+    await expect(
+      card.getByRole('heading', { name: 'クエストを編集' }),
+    ).toBeVisible()
+    await card.getByLabel('名前', { exact: true }).fill(editedName)
+    await card.getByLabel('ポイント', { exact: true }).fill('200')
+    await card.getByLabel('期日', { exact: true }).fill('')
+    await card.getByRole('button', { name: '保存', exact: true }).click()
+
+    const edited = questCard(page, editedName)
+    await expect(edited).toBeVisible()
+    await expect(edited).toContainText('200 pt')
+    await expect(edited).not.toContainText('期日:')
+    // 納品の進捗は編集後も保持される
+    await expect(edited).toContainText('薬草 1/3')
+    // 保存後は編集フォームが閉じる
+    await expect(
+      edited.getByRole('heading', { name: 'クエストを編集' }),
+    ).toHaveCount(0)
+
+    // 削除は確認ダイアログでキャンセルできる
+    await page.getByRole('button', { name: `${editedName}を削除` }).click()
+    const dialog = page.getByRole('alertdialog', {
+      name: 'クエストの削除確認',
+    })
+    await expect(dialog).toContainText(editedName)
+    await dialog.getByRole('button', { name: 'キャンセル' }).click()
+    await expect(dialog).toHaveCount(0)
+    await expect(edited).toBeVisible()
+
+    // 確認して削除すると一覧から消え、再読み込み後も消えたまま
+    await page.getByRole('button', { name: `${editedName}を削除` }).click()
+    await page
+      .getByRole('alertdialog', { name: 'クエストの削除確認' })
+      .getByRole('button', { name: '削除する' })
+      .click()
+    await expect(questCard(page, editedName)).toHaveCount(0)
+
+    await page.reload()
+    await expect(questCard(page, editedName)).toHaveCount(0)
+    await expect(questCard(page, '永遠の愛の花束')).toBeVisible()
+  })
 })

@@ -18,6 +18,14 @@ export async function fetchQuests(signal?: AbortSignal): Promise<Quest[]> {
 }
 
 export interface QuestPatch {
+  // 編集フィールド。指定したものだけが書き換わる。deadline は
+  // 空文字でクリア、delivery は null で納品を削除する
+  name?: string
+  points?: number
+  route?: string
+  deadline?: string
+  note?: string
+  delivery?: { item: string; required: number } | null
   status?: QuestStatus
   collected?: number
   collectedDelta?: number
@@ -68,7 +76,12 @@ async function patchQuest(id: string, patch: QuestPatch): Promise<Quest> {
     throw new ConflictError()
   }
   if (!res.ok) {
-    throw new Error(`クエストの更新に失敗しました (HTTP ${res.status})`)
+    const data = (await res.json().catch(() => null)) as {
+      error?: string
+    } | null
+    throw new Error(
+      data?.error ?? `クエストの更新に失敗しました (HTTP ${res.status})`,
+    )
   }
   return (await res.json()) as Quest
 }
@@ -107,6 +120,34 @@ export async function createQuest(input: NewQuest): Promise<Quest> {
     )
   }
   return (await res.json()) as Quest
+}
+
+// クエストの内容（名前・ポイント・ルート・期日・メモ・納品）を
+// 編集する。納品を編集しても集めた個数は保持される（新しい
+// 必要数でクランプ）。
+export function editQuest(id: string, edit: QuestPatch): Promise<Quest> {
+  return patchQuest(id, edit)
+}
+
+// クエストを削除する。既に無いidは404でエラーになる。
+export async function deleteQuest(id: string): Promise<void> {
+  const res = await fetch(`/api/quests/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: mutationHeaders(),
+  })
+  redirectToLoginIfUnauthorized(res)
+  noteGeneration(res)
+  if (res.status === 409) {
+    throw new ConflictError()
+  }
+  if (!res.ok) {
+    const data = (await res.json().catch(() => null)) as {
+      error?: string
+    } | null
+    throw new Error(
+      data?.error ?? `クエストの削除に失敗しました (HTTP ${res.status})`,
+    )
+  }
 }
 
 export function updateQuestStatus(

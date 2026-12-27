@@ -98,6 +98,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/quests", s.handleListQuests)
 	mux.HandleFunc("POST /api/quests", s.handleCreateQuest)
 	mux.HandleFunc("PATCH /api/quests/{id}", s.handleUpdateQuest)
+	mux.HandleFunc("DELETE /api/quests/{id}", s.handleDeleteQuest)
 	mux.HandleFunc("GET /api/fame", s.handleGetFame)
 	mux.HandleFunc("PUT /api/fame", s.handlePutFame)
 	mux.HandleFunc("GET /api/date", s.handleGetDate)
@@ -482,16 +483,79 @@ func (s *Server) handleCreateQuest(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, quest)
 }
 
+// optional distinguishes a field that is absent from one that is
+// present with a zero value or an explicit null. PATCH needs all
+// three: absent means "leave unchanged", a present zero value
+// (points 0, route "") is a real edit, and null is rejected for
+// every field except delivery, where it removes the delivery.
+type optional[T any] struct {
+	set   bool
+	null  bool
+	value T
+}
+
+func (o *optional[T]) UnmarshalJSON(data []byte) error {
+	o.set = true
+	if string(data) == "null" {
+		o.null = true
+		return nil
+	}
+	return json.Unmarshal(data, &o.value)
+}
+
+// deliveryEdit is the delivery object of a PATCH body. Pointer
+// fields distinguish missing/null from a present value, as in
+// createQuestRequest. collected is not accepted: the count is
+// preserved (clamped to the new required) when a delivery is
+// edited, and moved through collected/collectedDelta instead.
+type deliveryEdit struct {
+	Item     *string `json:"item"`
+	Required *int    `json:"required"`
+}
+
+// UnmarshalJSON decodes strictly so unknown fields (collected
+// included) are rejected, matching the top-level strict decode.
+func (d *deliveryEdit) UnmarshalJSON(data []byte) error {
+	type plain deliveryEdit
+	var p plain
+	if err := decodeStrictJSON(data, &p); err != nil {
+		return err
+	}
+	*d = deliveryEdit(p)
+	return nil
+}
+
 // updateQuestRequest is the body of PATCH /api/quests/{id}.
-// All fields are optional, but at least one must be present:
-// status changes the quest status, collected sets the delivered
-// count of a delivery quest (clamped to [0, required]), and
-// collectedDelta moves the delivered count relative to the current
-// server-side value. collected and collectedDelta are exclusive.
+// All fields are optional, but at least one must be present.
+// The edit fields (name, points, route, deadline, note, delivery)
+// rewrite the quest's content with the same validation as
+// creation; deadline "" clears the deadline, and delivery null
+// removes the delivery. status changes the quest status,
+// collected sets the delivered count of a delivery quest
+// (clamped to [0, required]), and collectedDelta moves the
+// delivered count relative to the current server-side value.
+// collected and collectedDelta are exclusive. When delivery and
+// collected/collectedDelta arrive together, the delivery edit is
+// applied first and the count then moves against the new
+// required; removing the delivery together with a count change
+// is rejected.
 type updateQuestRequest struct {
-	Status         *domain.Status `json:"status"`
-	Collected      *int           `json:"collected"`
-	CollectedDelta *int           `json:"collectedDelta"`
+	Name           optional[string]        `json:"name"`
+	Points         optional[int]           `json:"points"`
+	Route          optional[string]        `json:"route"`
+	Deadline       optional[string]        `json:"deadline"`
+	Note           optional[string]        `json:"note"`
+	Delivery       optional[deliveryEdit]  `json:"delivery"`
+	Status         optional[domain.Status] `json:"status"`
+	Collected      optional[int]           `json:"collected"`
+	CollectedDelta optional[int]           `json:"collectedDelta"`
+}
+
+// anySet reports whether at least one field was present.
+func (req *updateQuestRequest) anySet() bool {
+	return req.Name.set || req.Points.set || req.Route.set ||
+		req.Deadline.set || req.Note.set || req.Delivery.set ||
+		req.Status.set || req.Collected.set || req.CollectedDelta.set
 }
 
 // readBodyLimited reads the whole body, rejecting anything over
@@ -527,26 +591,76 @@ func readBodyLimited(w http.ResponseWriter, r *http.Request, limit int64) ([]byt
 }
 
 func (s *Server) handleUpdateQuest(w http.ResponseWriter, r *http.Request) {
-
 	body, ok := readBodyLimited(w, r, maxPatchBodyBytes)
 	if !ok {
 		return
 	}
 	var req updateQuestRequest
-	if err := json.Unmarshal(body, &req); err != nil {
+	if err := decodeStrictJSON(body, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "リクエストボディが不正です")
 		return
 	}
-	if req.Status == nil && req.Collected == nil && req.CollectedDelta == nil {
+	if !req.anySet() {
 		writeError(w, http.StatusBadRequest, "変更内容がありません")
 		return
 	}
-	if req.Collected != nil && req.CollectedDelta != nil {
+	// Explicit null is only meaningful for delivery (removal);
+	// anywhere else it is a client bug, not "leave unchanged".
+	if req.Name.null || req.Points.null || req.Route.null ||
+		req.Deadline.null || req.Note.null || req.Status.null ||
+		req.Collected.null || req.CollectedDelta.null {
+		writeError(w, http.StatusBadRequest, "null は指定できません")
+		return
+	}
+	if req.Collected.set && req.CollectedDelta.set {
 		writeError(w, http.StatusBadRequest, "collected と collectedDelta は同時に指定できません")
 		return
 	}
-	if req.Status != nil && !req.Status.Valid() {
+	if req.Delivery.set && req.Delivery.null &&
+		(req.Collected.set || req.CollectedDelta.set) {
+		writeError(w, http.StatusBadRequest, "納品の削除と個数の変更は同時に指定できません")
+		return
+	}
+	if req.Status.set && !req.Status.value.Valid() {
 		writeError(w, http.StatusBadRequest, "status が不正です")
+		return
+	}
+	if req.Name.set && req.Name.value == "" {
+		writeError(w, http.StatusBadRequest, "name が必要です")
+		return
+	}
+	if req.Points.set && req.Points.value < 0 {
+		writeError(w, http.StatusBadRequest, "points が不正です")
+		return
+	}
+	deadline := ""
+	if req.Deadline.set && req.Deadline.value != "" {
+		d, valid := domain.ParseGameDate(req.Deadline.value)
+		if !valid {
+			writeError(w, http.StatusBadRequest, "deadline が不正です（例: 9/1）")
+			return
+		}
+		deadline = d.String()
+	}
+	if req.Delivery.set && !req.Delivery.null {
+		d := req.Delivery.value
+		if d.Item == nil || *d.Item == "" ||
+			d.Required == nil || *d.Required < 1 {
+			writeError(w, http.StatusBadRequest, "delivery が不正です")
+			return
+		}
+	}
+	// Postgres jsonb cannot store NUL characters; reject them
+	// here (400) instead of failing the save (500).
+	for _, field := range []optional[string]{req.Name, req.Route, req.Note} {
+		if field.set && strings.ContainsRune(field.value, '\x00') {
+			writeError(w, http.StatusBadRequest, "制御文字 (NUL) は使えません")
+			return
+		}
+	}
+	if req.Delivery.set && !req.Delivery.null &&
+		strings.ContainsRune(*req.Delivery.value.Item, '\x00') {
+		writeError(w, http.StatusBadRequest, "制御文字 (NUL) は使えません")
 		return
 	}
 
@@ -562,25 +676,102 @@ func (s *Server) handleUpdateQuest(w http.ResponseWriter, r *http.Request) {
 		if s.quests[i].ID != id {
 			continue
 		}
-		if (req.Collected != nil || req.CollectedDelta != nil) && s.quests[i].Delivery == nil {
-			writeError(w, http.StatusBadRequest, "納品クエストではありません")
-			return
+		// Edit a copy and swap it in, so a rejected count change
+		// (below) leaves the stored quest untouched.
+		quest := s.quests[i]
+		if quest.Delivery != nil {
+			d := *quest.Delivery
+			quest.Delivery = &d
 		}
-		if req.Collected != nil {
-			s.quests[i].Delivery.SetCollected(*req.Collected)
-		} else if req.CollectedDelta != nil {
-			s.quests[i].Delivery.AddCollected(*req.CollectedDelta)
+		if req.Name.set {
+			quest.Name = req.Name.value
 		}
-		if req.Status != nil {
-			s.quests[i].Status = *req.Status
+		if req.Points.set {
+			quest.Points = req.Points.value
 		}
+		if req.Route.set {
+			quest.Route = req.Route.value
+		}
+		if req.Deadline.set {
+			quest.Deadline = deadline
+		}
+		if req.Note.set {
+			quest.Note = req.Note.value
+		}
+		if req.Delivery.set {
+			if req.Delivery.null {
+				quest.Delivery = nil
+			} else {
+				// Editing a delivery keeps the collected count,
+				// clamped to the new required; adding one to a
+				// quest that had none starts at 0.
+				collected := 0
+				if quest.Delivery != nil {
+					collected = quest.Delivery.Collected
+				}
+				quest.Delivery = &domain.Delivery{
+					Item:     *req.Delivery.value.Item,
+					Required: *req.Delivery.value.Required,
+				}
+				quest.Delivery.SetCollected(collected)
+			}
+		}
+		if req.Collected.set || req.CollectedDelta.set {
+			if quest.Delivery == nil {
+				writeError(w, http.StatusBadRequest, "納品クエストではありません")
+				return
+			}
+			if req.Collected.set {
+				quest.Delivery.SetCollected(req.Collected.value)
+			} else {
+				quest.Delivery.AddCollected(req.CollectedDelta.value)
+			}
+		}
+		if req.Status.set {
+			quest.Status = req.Status.value
+		}
+		s.quests[i] = quest
 		if err := s.saveLocked(); err != nil {
 			s.setGenerationHeader(w)
 			writeSaveError(w, err)
 			return
 		}
 		s.setGenerationHeader(w)
-		writeJSON(w, http.StatusOK, s.quests[i])
+		writeJSON(w, http.StatusOK, cloneQuests(s.quests[i : i+1])[0])
+		return
+	}
+	s.setGenerationHeader(w)
+	writeError(w, http.StatusNotFound, "クエストが見つかりません")
+}
+
+// handleDeleteQuest removes a quest. Deleting an id that is
+// already gone is a 404, not a silent success, so a stale screen
+// (or a double delete) surfaces instead of looking applied. The
+// generation check runs first, so a delete from a screen loaded
+// before a whole-state replacement is a 409 even when the id
+// happens to exist in the replaced state.
+func (s *Server) handleDeleteQuest(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !s.lockForMutation(w) {
+		return
+	}
+	defer s.mu.Unlock()
+	if !s.checkGenerationLocked(w, r) {
+		return
+	}
+	for i := range s.quests {
+		if s.quests[i].ID != id {
+			continue
+		}
+		deleted := cloneQuests(s.quests[i : i+1])[0]
+		s.quests = append(s.quests[:i], s.quests[i+1:]...)
+		if err := s.saveLocked(); err != nil {
+			s.setGenerationHeader(w)
+			writeSaveError(w, err)
+			return
+		}
+		s.setGenerationHeader(w)
+		writeJSON(w, http.StatusOK, deleted)
 		return
 	}
 	s.setGenerationHeader(w)
