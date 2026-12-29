@@ -73,25 +73,40 @@ export function redirectToLoginIfUnauthorized(res: Response): void {
 
 // クエスト変更の結果。名声合計はサーバーが状態遷移から自動で
 // 加減算し、応答ヘッダー（X-Fame-Total / X-Fame-Delta）で返す。
-// fameTotal が null なのは旧版サーバー（ヘッダー無し）の応答で、
-// その場合は画面の名声表示をそのままにする。
+// fameSeq は名声スナップショットの順序で、応答が逆順に届いても
+// 古い合計で画面を巻き戻さないために使う。fameTotal が null
+// なのは旧版サーバー（ヘッダー無し）の応答で、その場合は画面の
+// 名声表示をそのままにする。
 export interface QuestMutationResult {
   quest: Quest
   fameTotal: number | null
   fameDelta: number
+  fameSeq: number | null
+}
+
+// 名声合計のスナップショット（取得・手動保存の結果）
+export interface FameSnapshot {
+  total: number
+  seq: number | null
 }
 
 function fameFromHeaders(res: Response): {
   fameTotal: number | null
   fameDelta: number
+  fameSeq: number | null
 } {
   const total = res.headers.get('X-Fame-Total')
   const delta = res.headers.get('X-Fame-Delta')
+  const seq = res.headers.get('X-Fame-Seq')
   const parsedTotal = total === null ? NaN : Number(total)
   const parsedDelta = delta === null ? NaN : Number(delta)
+  const parsedSeq = seq === null ? NaN : Number(seq)
   return {
-    fameTotal: Number.isInteger(parsedTotal) ? parsedTotal : null,
-    fameDelta: Number.isInteger(parsedDelta) ? parsedDelta : 0,
+    // 安全整数を超える値は Number への変換で丸められるため、
+    // 正確に読めない合計は「不明」として画面へ反映しない
+    fameTotal: Number.isSafeInteger(parsedTotal) ? parsedTotal : null,
+    fameDelta: Number.isSafeInteger(parsedDelta) ? parsedDelta : 0,
+    fameSeq: Number.isSafeInteger(parsedSeq) ? parsedSeq : null,
   }
 }
 
@@ -255,7 +270,7 @@ export async function updateQuestCollectedDelta(
   return { quest: (await res.json()) as Quest, ...fameFromHeaders(res) }
 }
 
-export async function fetchFameTotal(): Promise<number> {
+export async function fetchFameTotal(): Promise<FameSnapshot> {
   const res = await fetch('/api/fame')
   redirectToLoginIfUnauthorized(res)
   noteGeneration(res)
@@ -263,10 +278,13 @@ export async function fetchFameTotal(): Promise<number> {
     throw new Error(`名声合計の取得に失敗しました (HTTP ${res.status})`)
   }
   const data = (await res.json()) as { total: number }
-  return data.total
+  if (!Number.isSafeInteger(data.total)) {
+    throw new Error('名声合計の取得に失敗しました（値が範囲外です）')
+  }
+  return { total: data.total, seq: fameFromHeaders(res).fameSeq }
 }
 
-export async function updateFameTotal(total: number): Promise<void> {
+export async function updateFameTotal(total: number): Promise<FameSnapshot> {
   const res = await fetch('/api/fame', {
     method: 'PUT',
     headers: mutationHeaders(),
@@ -280,6 +298,11 @@ export async function updateFameTotal(total: number): Promise<void> {
   if (!res.ok) {
     throw new Error(`名声合計の保存に失敗しました (HTTP ${res.status})`)
   }
+  const data = (await res.json()) as { total: number }
+  if (!Number.isSafeInteger(data.total)) {
+    throw new Error('名声合計の保存に失敗しました（値が範囲外です）')
+  }
+  return { total: data.total, seq: fameFromHeaders(res).fameSeq }
 }
 
 export async function fetchCurrentDate(): Promise<string> {

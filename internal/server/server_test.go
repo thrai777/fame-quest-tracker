@@ -1074,3 +1074,99 @@ func TestFameAutoAddManualOverwriteStacks(t *testing.T) {
 		t.Errorf("fame = %d; want 6130 (6000 + 130)", s.fameTotal)
 	}
 }
+
+// TestFameLimits: totals and points above maxFameTotal are
+// rejected with 400, and an automatic addition that would cross
+// the cap changes neither the quest nor the total (no overflow
+// into a clamped 0).
+func TestFameLimits(t *testing.T) {
+	s := New(domain.SeedQuests())
+	target := domain.SeedQuests()[0] // 130pt
+
+	// Manual total above the cap is rejected, value unchanged.
+	rec := doRequest(t, s, http.MethodPut, "/api/fame",
+		`{"total":1000000001}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("PUT fame over cap: expected 400, got %d", rec.Code)
+	}
+	if s.fameTotal != domain.SeedFameTotal {
+		t.Errorf("fame after rejected PUT = %d; want %d",
+			s.fameTotal, domain.SeedFameTotal)
+	}
+
+	// Points above the cap are rejected on create and edit.
+	if rec := postQuest(t, s, `{"name":"上限超過","points":1000000001}`); rec.Code != http.StatusBadRequest {
+		t.Errorf("create over cap: expected 400, got %d", rec.Code)
+	}
+	if rec := putQuest(t, s, target.ID, `{"points":1000000001}`); rec.Code != http.StatusBadRequest {
+		t.Errorf("edit over cap: expected 400, got %d", rec.Code)
+	}
+
+	// Completing near the cap would cross it: 400, quest stays
+	// in progress, total unchanged.
+	s.fameTotal = maxFameTotal - 100
+	rec = patchQuest(t, s, target.ID, `{"status":"completed"}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("complete over cap: expected 400, got %d", rec.Code)
+	}
+	if s.fameTotal != maxFameTotal-100 {
+		t.Errorf("fame after rejected complete = %d; want %d",
+			s.fameTotal, maxFameTotal-100)
+	}
+	if s.quests[0].Status == domain.StatusCompleted {
+		t.Error("quest completed despite rejected fame addition")
+	}
+
+	// Editing a completed quest's points across the cap is
+	// likewise rejected without changing the quest.
+	s.fameTotal = domain.SeedFameTotal
+	patchQuest(t, s, target.ID, `{"status":"completed"}`) // 5000
+	s.fameTotal = maxFameTotal - 10
+	rec = putQuest(t, s, target.ID, `{"points":200}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("edit points over cap: expected 400, got %d", rec.Code)
+	}
+	if s.quests[0].Points != target.Points {
+		t.Errorf("points after rejected edit = %d; want %d",
+			s.quests[0].Points, target.Points)
+	}
+	if s.fameTotal != maxFameTotal-10 {
+		t.Errorf("fame after rejected edit = %d; want %d",
+			s.fameTotal, maxFameTotal-10)
+	}
+}
+
+// TestFameSeqOrdering: every fame write advances X-Fame-Seq, so
+// the UI can discard out-of-order snapshots. A mutation that
+// does not move the total reports the current seq.
+func TestFameSeqOrdering(t *testing.T) {
+	s := New(domain.SeedQuests())
+	target := domain.SeedQuests()[0] // 130pt
+
+	rec := doRequest(t, s, http.MethodGet, "/api/fame", "")
+	if seq := rec.Header().Get(fameSeqHeader); seq != "0" {
+		t.Errorf("initial seq = %q; want 0", seq)
+	}
+
+	rec = patchQuest(t, s, target.ID, `{"status":"completed"}`)
+	if seq := rec.Header().Get(fameSeqHeader); seq != "1" {
+		t.Errorf("seq after complete = %q; want 1", seq)
+	}
+
+	// Repeat completion moves nothing: same seq.
+	rec = patchQuest(t, s, target.ID, `{"status":"completed"}`)
+	if seq := rec.Header().Get(fameSeqHeader); seq != "1" {
+		t.Errorf("seq after repeat complete = %q; want 1", seq)
+	}
+
+	// Manual PUT advances the seq even with an unchanged value.
+	rec = doRequest(t, s, http.MethodPut, "/api/fame", `{"total":5000}`)
+	if seq := rec.Header().Get(fameSeqHeader); seq != "2" {
+		t.Errorf("seq after manual PUT = %q; want 2", seq)
+	}
+
+	rec = patchQuest(t, s, target.ID, `{"status":"in_progress"}`)
+	if seq := rec.Header().Get(fameSeqHeader); seq != "3" {
+		t.Errorf("seq after un-complete = %q; want 3", seq)
+	}
+}
