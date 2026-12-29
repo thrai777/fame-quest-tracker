@@ -10,6 +10,7 @@ export const MAX_FAME_LEVEL = FAME_THRESHOLDS.length
 export interface FameProgress {
   level: number
   toNextLevel: number // 次のレベルまであと何ptか（上限到達時は 0）
+  percent: number // 現レベル帯の中での進捗率 0〜100（上限到達時は 100）
 }
 
 export function fameProgress(total: number): FameProgress {
@@ -20,7 +21,18 @@ export function fameProgress(total: number): FameProgress {
     level = lv
   }
   const toNextLevel = level < MAX_FAME_LEVEL ? FAME_THRESHOLDS[level] - t : 0
-  return { level, toNextLevel }
+  const percent =
+    level < MAX_FAME_LEVEL
+      ? Math.min(
+          100,
+          Math.round(
+            ((t - FAME_THRESHOLDS[level - 1]) /
+              (FAME_THRESHOLDS[level] - FAME_THRESHOLDS[level - 1])) *
+              100,
+          ),
+        )
+      : 100
+  return { level, toNextLevel, percent }
 }
 
 // 指定レベルまであと何ptか（到達済み・範囲外は 0）。

@@ -10,6 +10,9 @@ body {
     'Hiragino Kaku Gothic ProN',
     'Noto Sans JP',
     sans-serif;
-  background: #f7f7f5;
-  color: #222;
+  /* ゲームUI風ダーク（A案）: 深紫の地に金色の装飾 */
+  background:
+    radial-gradient(circle at 50% -10%, #3a2a5e 0, transparent 55%), #14101f;
+  background-attachment: fixed;
+  color: #e8dfc8;
 }
