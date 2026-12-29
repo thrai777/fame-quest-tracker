@@ -12,6 +12,7 @@ import {
   updateFameTotal,
   updateQuestCollectedDelta,
   updateQuestStatus,
+  type QuestMutationResult,
 } from './api'
 import { daysUntil, deadlineLabel, deadlineLevel, parseGameDate } from './date'
 import { fameProgress, pointsToLevel } from './fame'
@@ -170,7 +171,7 @@ interface QuestFormProps {
   // 保存でPUTする）。無ければ追加モード
   initial?: Quest
   onCreate?: (quest: Quest) => void
-  onEdited?: (quest: Quest) => void
+  onEdited?: (result: QuestMutationResult) => void
   onCancel?: () => void
   onConflict: () => void
   // 再取得中など、操作を止めるべきとき
@@ -295,8 +296,8 @@ function QuestForm({
           onCancel?.()
           return
         }
-        const updated = await editQuest(initial.id, edit)
-        onEdited?.(updated)
+        const result = await editQuest(initial.id, edit)
+        onEdited?.(result)
         return
       }
       const payload = {
@@ -537,6 +538,12 @@ function DeleteDialog({
         「{quest.name}」を削除しますか？
         <br />
         この操作は取り消せません。
+        {quest.status === 'completed' && (
+          <>
+            <br />
+            完了済みのため、名声が {quest.points} pt 減ります。
+          </>
+        )}
       </p>
       <div className="dialog-actions">
         <button
@@ -571,6 +578,20 @@ export default function App() {
   const [fameLoaded, setFameLoaded] = useState(false)
   const [fameDirty, setFameDirty] = useState(false)
   const [fameUnavailable, setFameUnavailable] = useState(false)
+  // 完了・取消・編集・削除で名声が自動で動いたときの表示
+  // （例: 「名声 +130pt」）。数秒で消える
+  const [fameNotice, setFameNotice] = useState<string | null>(null)
+  // 手動入力の保存待ち中は、自動加算の結果で入力欄を上書き
+  // しないための控え
+  const fameDirtyRef = useRef(false)
+  useEffect(() => {
+    fameDirtyRef.current = fameDirty
+  }, [fameDirty])
+  useEffect(() => {
+    if (fameNotice === null) return
+    const timer = setTimeout(() => setFameNotice(null), 5000)
+    return () => clearTimeout(timer)
+  }, [fameNotice])
   const [currentDate, setCurrentDate] = useState('')
   const [dateLoaded, setDateLoaded] = useState(false)
   const [dateDirty, setDateDirty] = useState(false)
@@ -609,18 +630,34 @@ export default function App() {
   interface MutationCollector {
     updated: Map<string, Quest>
     deleted: Set<string>
+    // 再取得中に自動加算で動いた名声合計（最後の値）
+    fameTotal: number | null
   }
   const pendingMutationCollectorsRef = useRef<Set<MutationCollector>>(new Set())
-  const recordMutation = (quest: Quest) => {
+  const recordMutation = (quest: Quest, fameTotal?: number | null) => {
     for (const collector of pendingMutationCollectorsRef.current) {
       collector.updated.set(quest.id, quest)
       collector.deleted.delete(quest.id)
+      if (fameTotal != null) collector.fameTotal = fameTotal
     }
   }
-  const recordDeletion = (id: string) => {
+  const recordDeletion = (id: string, fameTotal?: number | null) => {
     for (const collector of pendingMutationCollectorsRef.current) {
       collector.deleted.add(id)
       collector.updated.delete(id)
+      if (fameTotal != null) collector.fameTotal = fameTotal
+    }
+  }
+  // クエスト変更に伴う名声の自動加減算を画面へ反映する。
+  // 手動入力の保存待ち中は入力欄を上書きしない（保存される
+  // 手動値がサーバー側でも最終値になる）。
+  const applyFameResult = (result: QuestMutationResult) => {
+    if (result.fameTotal !== null && !fameDirtyRef.current) {
+      setFameTotal(result.fameTotal)
+    }
+    if (result.fameDelta !== 0) {
+      const sign = result.fameDelta > 0 ? '+' : ''
+      setFameNotice(`名声 ${sign}${result.fameDelta}pt`)
     }
   }
 
@@ -683,6 +720,7 @@ export default function App() {
     const mutationsDuringRefresh: MutationCollector = {
       updated: new Map(),
       deleted: new Set(),
+      fameTotal: null,
     }
     pendingMutationCollectorsRef.current.add(mutationsDuringRefresh)
     setRefreshing(true)
@@ -708,7 +746,9 @@ export default function App() {
         ),
       ])
       setFameDirty(false)
-      setFameTotal(total)
+      // 再取得中に完了等で名声が動いていたら、取得スナップ
+      // ショットより新しいそちらを優先する
+      setFameTotal(mutationsDuringRefresh.fameTotal ?? total)
       setFameLoaded(true)
       setFameUnavailable(false)
       setDateDirty(false)
@@ -807,14 +847,15 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentDate, dateLoaded, dateDirty])
 
-  const applyUpdate = (quest: Quest, request: Promise<Quest>) => {
+  const applyUpdate = (quest: Quest, request: Promise<QuestMutationResult>) => {
     setUpdatingIds((prev) => new Set(prev).add(quest.id))
     setUpdateError(null)
     request
-      .then((updated) => {
-        recordMutation(updated)
+      .then((result) => {
+        recordMutation(result.quest, result.fameTotal)
+        applyFameResult(result)
         setQuests((prev) =>
-          prev.map((q) => (q.id === updated.id ? updated : q)),
+          prev.map((q) => (q.id === result.quest.id ? result.quest : q)),
         )
       })
       .catch((e: unknown) => {
@@ -861,12 +902,15 @@ export default function App() {
     )
   }
 
-  const handleEdited = (updated: Quest) => {
-    recordMutation(updated)
-    setQuests((prev) => prev.map((q) => (q.id === updated.id ? updated : q)))
+  const handleEdited = (result: QuestMutationResult) => {
+    recordMutation(result.quest, result.fameTotal)
+    applyFameResult(result)
+    setQuests((prev) =>
+      prev.map((q) => (q.id === result.quest.id ? result.quest : q)),
+    )
     // 保存待ちの間に別のクエストの編集へ移っていたら、その
     // フォームは閉じない（未保存入力を破棄しない）
-    setEditingId((prev) => (prev === updated.id ? null : prev))
+    setEditingId((prev) => (prev === result.quest.id ? null : prev))
   }
 
   // 編集保存中は同じクエストを updating 扱いにし、個数・状態
@@ -888,8 +932,9 @@ export default function App() {
     setDeleting(true)
     setUpdateError(null)
     try {
-      await deleteQuest(deleteTarget.id)
-      recordDeletion(deleteTarget.id)
+      const result = await deleteQuest(deleteTarget.id)
+      recordDeletion(deleteTarget.id, result.fameTotal)
+      applyFameResult(result)
       setQuests((prev) => prev.filter((q) => q.id !== deleteTarget.id))
       if (editingId === deleteTarget.id) setEditingId(null)
       setDeleteTarget(null)
@@ -954,6 +999,7 @@ export default function App() {
               value={fameTotal}
               disabled={fameUnavailable || refreshing}
               onChange={(e) => {
+                setFameNotice(null)
                 setFameDirty(true)
                 setFameTotal(Number(e.target.value) || 0)
               }}
@@ -969,6 +1015,11 @@ export default function App() {
             <span>上限到達</span>
           )}
           {toLevel8 > 0 && <span>Lv8まであと {toLevel8} pt</span>}
+          {fameNotice && (
+            <span className="fame-notice" role="status">
+              {fameNotice}
+            </span>
+          )}
         </div>
         <div className="current-date">
           <label className="date-input">

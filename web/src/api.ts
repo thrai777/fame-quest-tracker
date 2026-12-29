@@ -71,7 +71,34 @@ export function redirectToLoginIfUnauthorized(res: Response): void {
   }
 }
 
-async function patchQuest(id: string, patch: QuestPatch): Promise<Quest> {
+// クエスト変更の結果。名声合計はサーバーが状態遷移から自動で
+// 加減算し、応答ヘッダー（X-Fame-Total / X-Fame-Delta）で返す。
+// fameTotal が null なのは旧版サーバー（ヘッダー無し）の応答で、
+// その場合は画面の名声表示をそのままにする。
+export interface QuestMutationResult {
+  quest: Quest
+  fameTotal: number | null
+  fameDelta: number
+}
+
+function fameFromHeaders(res: Response): {
+  fameTotal: number | null
+  fameDelta: number
+} {
+  const total = res.headers.get('X-Fame-Total')
+  const delta = res.headers.get('X-Fame-Delta')
+  const parsedTotal = total === null ? NaN : Number(total)
+  const parsedDelta = delta === null ? NaN : Number(delta)
+  return {
+    fameTotal: Number.isInteger(parsedTotal) ? parsedTotal : null,
+    fameDelta: Number.isInteger(parsedDelta) ? parsedDelta : 0,
+  }
+}
+
+async function patchQuest(
+  id: string,
+  patch: QuestPatch,
+): Promise<QuestMutationResult> {
   const res = await fetch(`/api/quests/${encodeURIComponent(id)}`, {
     method: 'PATCH',
     headers: mutationHeaders(),
@@ -90,7 +117,7 @@ async function patchQuest(id: string, patch: QuestPatch): Promise<Quest> {
       data?.error ?? `クエストの更新に失敗しました (HTTP ${res.status})`,
     )
   }
-  return (await res.json()) as Quest
+  return { quest: (await res.json()) as Quest, ...fameFromHeaders(res) }
 }
 
 export interface NewQuest {
@@ -133,7 +160,10 @@ export async function createQuest(input: NewQuest): Promise<Quest> {
 // 編集する。納品を編集しても集めた個数は保持される（新しい
 // 必要数でクランプ）。PUTなのは、旧版が未知フィールドを無視して
 // 一部だけ適用するのを避けるため（旧版にPUTルートはなく405）。
-export async function editQuest(id: string, edit: QuestEdit): Promise<Quest> {
+export async function editQuest(
+  id: string,
+  edit: QuestEdit,
+): Promise<QuestMutationResult> {
   const res = await fetch(`/api/quests/${encodeURIComponent(id)}`, {
     method: 'PUT',
     headers: mutationHeaders(),
@@ -152,11 +182,12 @@ export async function editQuest(id: string, edit: QuestEdit): Promise<Quest> {
       data?.error ?? `クエストの編集に失敗しました (HTTP ${res.status})`,
     )
   }
-  return (await res.json()) as Quest
+  return { quest: (await res.json()) as Quest, ...fameFromHeaders(res) }
 }
 
-// クエストを削除する。既に無いidは404でエラーになる。
-export async function deleteQuest(id: string): Promise<void> {
+// クエストを削除する。既に無いidは404でエラーになる。完了済み
+// クエストの削除では名声が減算されるため、結果に名声の変化が入る。
+export async function deleteQuest(id: string): Promise<QuestMutationResult> {
   const res = await fetch(`/api/quests/${encodeURIComponent(id)}`, {
     method: 'DELETE',
     headers: mutationHeaders(),
@@ -174,19 +205,20 @@ export async function deleteQuest(id: string): Promise<void> {
       data?.error ?? `クエストの削除に失敗しました (HTTP ${res.status})`,
     )
   }
+  return { quest: (await res.json()) as Quest, ...fameFromHeaders(res) }
 }
 
 export function updateQuestStatus(
   id: string,
   status: QuestStatus,
-): Promise<Quest> {
+): Promise<QuestMutationResult> {
   return patchQuest(id, { status })
 }
 
 export function updateQuestCollected(
   id: string,
   collected: number,
-): Promise<Quest> {
+): Promise<QuestMutationResult> {
   return patchQuest(id, { collected })
 }
 
@@ -198,7 +230,7 @@ export async function updateQuestCollectedDelta(
   id: string,
   delta: number,
   item: string,
-): Promise<Quest> {
+): Promise<QuestMutationResult> {
   const res = await fetch(
     `/api/quests/${encodeURIComponent(id)}/collected-delta`,
     {
@@ -220,7 +252,7 @@ export async function updateQuestCollectedDelta(
       data?.error ?? `クエストの更新に失敗しました (HTTP ${res.status})`,
     )
   }
-  return (await res.json()) as Quest
+  return { quest: (await res.json()) as Quest, ...fameFromHeaders(res) }
 }
 
 export async function fetchFameTotal(): Promise<number> {

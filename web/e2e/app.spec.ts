@@ -133,6 +133,34 @@ test.describe.serial('主要フロー', () => {
     )
   })
 
+  test('クエスト完了で名声が自動加算され、取消で戻る', async ({ page }) => {
+    await page.goto('/')
+
+    // 前のテストで150ptのクエストを完了したため、名声は
+    // 4870 + 150 = 5020ptになっている
+    await expect(page.getByLabel(/名声合計/)).toHaveValue('5020')
+    await expect(page.getByText('Lv7まであと 780 pt')).toBeVisible()
+
+    // 完了を取り消すと150pt減って4870ptに戻り、変化が表示される
+    const status = page.getByLabel(`${createdName}の状態`)
+    await status.selectOption('in_progress')
+    await expect(page.getByLabel(/名声合計/)).toHaveValue('4870')
+    await expect(page.getByText('名声 -150pt')).toBeVisible()
+    await expect(page.getByText('Lv7まであと 930 pt')).toBeVisible()
+
+    // 再び完了すると+150pt表示とともに5020ptへ戻る
+    await status.selectOption('completed')
+    await expect(page.getByLabel(/名声合計/)).toHaveValue('5020')
+    await expect(page.getByText('名声 +150pt')).toBeVisible()
+
+    // 再読み込み後も自動加算後の値が保持される（二重加算なし）
+    await page.reload()
+    await expect(page.getByLabel(/名声合計/)).toHaveValue('5020')
+    await expect(page.getByLabel(`${createdName}の状態`)).toHaveValue(
+      'completed',
+    )
+  })
+
   test('名声合計を入力するとレベル表示が変わり、保存される', async ({
     page,
   }) => {

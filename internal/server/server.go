@@ -265,6 +265,58 @@ func (s *Server) checkGenerationLocked(w http.ResponseWriter, r *http.Request) b
 	return true
 }
 
+// fameTotalHeader and fameDeltaHeader report the fame total
+// after a quest mutation and the change that mutation applied
+// to it (see applyFameDeltaLocked). Headers rather than a body
+// field keep the quest response shape unchanged, so an older
+// UI still serving during a rollout keeps working (it simply
+// does not see the new total until it reloads).
+const (
+	fameTotalHeader = "X-Fame-Total"
+	fameDeltaHeader = "X-Fame-Delta"
+)
+
+// fameContribution is what a quest currently contributes to the
+// fame total: its points while completed, nothing otherwise.
+// Every fame adjustment is the difference of contributions
+// before and after a mutation, which makes the rules uniform:
+// completing adds the points, un-completing (to any other
+// status, failed included) subtracts them, editing a completed
+// quest's points applies only the difference, and deleting a
+// completed quest subtracts them. Repeating a mutation that
+// already landed (retry, double submit) is a zero difference,
+// so it can never add twice.
+func fameContribution(q domain.Quest) int {
+	if q.Status == domain.StatusCompleted {
+		return q.Points
+	}
+	return 0
+}
+
+// applyFameDeltaLocked moves the fame total by delta, clamped
+// at 0 like a manual PUT /api/fame (the total can be below a
+// completed quest's points after a manual overwrite, and a
+// negative total is meaningless). It returns the change
+// actually applied, which is what the response reports.
+// Callers must hold s.mu and save afterwards: the quest change
+// and the fame change persist in the same state write, so a
+// failed save resyncs both together.
+func (s *Server) applyFameDeltaLocked(delta int) int {
+	before := s.fameTotal
+	s.fameTotal += delta
+	if s.fameTotal < 0 {
+		s.fameTotal = 0
+	}
+	return s.fameTotal - before
+}
+
+// setFameHeaders reports the post-mutation fame total and the
+// applied change. Callers must hold s.mu.
+func (s *Server) setFameHeaders(w http.ResponseWriter, appliedDelta int) {
+	w.Header().Set(fameTotalHeader, strconv.Itoa(s.fameTotal))
+	w.Header().Set(fameDeltaHeader, strconv.Itoa(appliedDelta))
+}
+
 // writeSaveError answers a failed saveLocked: 409 when another
 // instance wrote first (the client should reload), else 500.
 func writeSaveError(w http.ResponseWriter, err error) {
@@ -793,6 +845,7 @@ func (s *Server) handleEditQuest(w http.ResponseWriter, r *http.Request) {
 				"クエストが別の画面で更新されています。再読み込みしてください")
 			return
 		}
+		before := s.quests[i]
 		quest := s.quests[i]
 		if quest.Delivery != nil {
 			d := *quest.Delivery
@@ -832,12 +885,17 @@ func (s *Server) handleEditQuest(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		s.quests[i] = quest
+		// Editing a completed quest's points moves the fame
+		// total by the difference only.
+		applied := s.applyFameDeltaLocked(
+			fameContribution(quest) - fameContribution(before))
 		if err := s.saveLocked(); err != nil {
 			s.setGenerationHeader(w)
 			writeSaveError(w, err)
 			return
 		}
 		s.setGenerationHeader(w)
+		s.setFameHeaders(w, applied)
 		writeJSON(w, http.StatusOK, cloneQuests(s.quests[i : i+1])[0])
 		return
 	}
@@ -902,6 +960,7 @@ func (s *Server) handleUpdateQuest(w http.ResponseWriter, r *http.Request) {
 		if s.quests[i].ID != id {
 			continue
 		}
+		before := s.quests[i]
 		quest := s.quests[i]
 		if quest.Delivery != nil {
 			d := *quest.Delivery
@@ -922,12 +981,20 @@ func (s *Server) handleUpdateQuest(w http.ResponseWriter, r *http.Request) {
 			quest.Status = req.Status.value
 		}
 		s.quests[i] = quest
+		// Completing adds the quest's points to the fame total;
+		// leaving the completed state subtracts them. The
+		// transition is read from the server-side state under
+		// the lock, so a retry or double submit of the same
+		// completion sees completed -> completed and adds 0.
+		applied := s.applyFameDeltaLocked(
+			fameContribution(quest) - fameContribution(before))
 		if err := s.saveLocked(); err != nil {
 			s.setGenerationHeader(w)
 			writeSaveError(w, err)
 			return
 		}
 		s.setGenerationHeader(w)
+		s.setFameHeaders(w, applied)
 		writeJSON(w, http.StatusOK, cloneQuests(s.quests[i : i+1])[0])
 		return
 	}
@@ -1002,7 +1069,9 @@ func (s *Server) handleCollectedDelta(w http.ResponseWriter, r *http.Request) {
 // (or a double delete) surfaces instead of looking applied. The
 // generation check runs first, so a delete from a screen loaded
 // before a whole-state replacement is a 409 even when the id
-// happens to exist in the replaced state.
+// happens to exist in the replaced state. Deleting a completed
+// quest subtracts its points from the fame total, consistent
+// with un-completing it: the contribution disappears either way.
 func (s *Server) handleDeleteQuest(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if !s.lockForMutation(w) {
@@ -1018,12 +1087,14 @@ func (s *Server) handleDeleteQuest(w http.ResponseWriter, r *http.Request) {
 		}
 		deleted := cloneQuests(s.quests[i : i+1])[0]
 		s.quests = append(s.quests[:i], s.quests[i+1:]...)
+		applied := s.applyFameDeltaLocked(-fameContribution(deleted))
 		if err := s.saveLocked(); err != nil {
 			s.setGenerationHeader(w)
 			writeSaveError(w, err)
 			return
 		}
 		s.setGenerationHeader(w)
+		s.setFameHeaders(w, applied)
 		writeJSON(w, http.StatusOK, deleted)
 		return
 	}

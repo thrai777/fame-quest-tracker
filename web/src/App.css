@@ -159,6 +159,12 @@ header h1 {
   font-weight: 700;
 }
 
+/* 完了・取消などで名声が自動で動いたときの一時表示 */
+.fame-notice {
+  font-weight: 700;
+  color: #1a7f37;
+}
+
 .data-controls {
   display: flex;
   flex-wrap: wrap;
