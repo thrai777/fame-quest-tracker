@@ -269,6 +269,9 @@ func (st *state) validate() error {
 	if st.FameTotal < 0 {
 		st.FameTotal = 0
 	}
+	if st.FameTotal > maxFameTotal {
+		return fmt.Errorf("fameTotal が上限を超えています: %d", st.FameTotal)
+	}
 	if st.CurrentDate != "" {
 		if d, ok := domain.ParseGameDate(st.CurrentDate); ok {
 			st.CurrentDate = d.String()
@@ -286,7 +289,7 @@ func (st *state) validate() error {
 			return fmt.Errorf("作成記録の id が重複しています: %s", r.ID)
 		}
 		seenRecords[r.ID] = true
-		if r.Name == "" || r.Points < 0 {
+		if r.Name == "" || r.Points < 0 || r.Points > maxQuestPoints {
 			return fmt.Errorf("作成記録が不正です: %s", r.ID)
 		}
 		if r.Delivery != nil && (r.Delivery.Item == "" || r.Delivery.Required <= 0) {
@@ -306,8 +309,8 @@ func (st *state) validate() error {
 		if q.Name == "" {
 			return fmt.Errorf("name が空のクエストがあります: %s", q.ID)
 		}
-		if q.Points < 0 {
-			return fmt.Errorf("points が負数です: %s", q.ID)
+		if q.Points < 0 || q.Points > maxQuestPoints {
+			return fmt.Errorf("points が範囲外です: %s", q.ID)
 		}
 		if !q.Status.Valid() {
 			return fmt.Errorf("status が不正です: %s (%q)", q.ID, q.Status)

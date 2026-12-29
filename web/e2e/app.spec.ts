@@ -133,6 +133,117 @@ test.describe.serial('主要フロー', () => {
     )
   })
 
+  test('クエスト完了で名声が自動加算され、取消で戻る', async ({ page }) => {
+    await page.goto('/')
+
+    // 前のテストで150ptのクエストを完了したため、名声は
+    // 4870 + 150 = 5020ptになっている
+    await expect(page.getByLabel(/名声合計/)).toHaveValue('5020')
+    await expect(page.getByText('Lv7まであと 780 pt')).toBeVisible()
+
+    // 完了を取り消すと150pt減って4870ptに戻り、変化が表示される
+    const status = page.getByLabel(`${createdName}の状態`)
+    await status.selectOption('in_progress')
+    await expect(page.getByLabel(/名声合計/)).toHaveValue('4870')
+    await expect(page.getByText('名声 -150pt')).toBeVisible()
+    await expect(page.getByText('Lv7まであと 930 pt')).toBeVisible()
+
+    // 再び完了すると+150pt表示とともに5020ptへ戻る
+    await status.selectOption('completed')
+    await expect(page.getByLabel(/名声合計/)).toHaveValue('5020')
+    await expect(page.getByText('名声 +150pt')).toBeVisible()
+
+    // 再読み込み後も自動加算後の値が保持される（二重加算なし）
+    await page.reload()
+    await expect(page.getByLabel(/名声合計/)).toHaveValue('5020')
+    await expect(page.getByLabel(`${createdName}の状態`)).toHaveValue(
+      'completed',
+    )
+  })
+
+  test('別クエストの応答が逆順に届いても名声表示が戻らない', async ({
+    page,
+  }) => {
+    await page.goto('/')
+    await expect(page.getByLabel(/名声合計/)).toHaveValue('5020')
+
+    // 最初のPATCH応答だけ遅らせ、2件目の応答を先に届ける
+    let patchCount = 0
+    await page.route('**/api/quests/*', async (route) => {
+      if (route.request().method() !== 'PATCH') {
+        await route.continue()
+        return
+      }
+      patchCount += 1
+      const response = await route.fetch()
+      if (patchCount === 1) {
+        await new Promise((resolve) => setTimeout(resolve, 1000))
+      }
+      await route.fulfill({ response })
+    })
+
+    // 花束130ptを完了（応答遅延中）→ サラミス200ptを完了
+    await page.getByLabel('永遠の愛の花束の状態').selectOption('completed')
+    await page
+      .getByLabel('サラミス迎賓館への野菜納入の状態')
+      .selectOption('completed')
+    // 2件目の応答で5020+130+200=5350になる
+    await expect(page.getByLabel(/名声合計/)).toHaveValue('5350')
+    // 遅れた1件目の応答（5150）が届いても表示は戻らない
+    await page.waitForTimeout(1500)
+    await expect(page.getByLabel(/名声合計/)).toHaveValue('5350')
+
+    await page.unroute('**/api/quests/*')
+    // 状態を戻す（5350-130-200=5020）
+    await page.getByLabel('永遠の愛の花束の状態').selectOption('in_progress')
+    await expect(page.getByLabel(/名声合計/)).toHaveValue('5220')
+    await page
+      .getByLabel('サラミス迎賓館への野菜納入の状態')
+      .selectOption('in_progress')
+    await expect(page.getByLabel(/名声合計/)).toHaveValue('5020')
+  })
+
+  test('手動保存中に届いた自動加算の応答で入力が上書きされない', async ({
+    page,
+  }) => {
+    await page.goto('/')
+    await expect(page.getByLabel(/名声合計/)).toHaveValue('5020')
+
+    // 完了PATCHの応答を遅らせる（サーバー側では適用済み）
+    await page.route('**/api/quests/*', async (route) => {
+      if (route.request().method() !== 'PATCH') {
+        await route.continue()
+        return
+      }
+      const response = await route.fetch()
+      await new Promise((resolve) => setTimeout(resolve, 2000))
+      await route.fulfill({ response })
+    })
+
+    await page.getByLabel('永遠の愛の花束の状態').selectOption('completed')
+    // 応答が届く前に手動で6000へ修正して保存させる
+    const saved = page.waitForResponse(
+      (res) =>
+        res.url().includes('/api/fame') && res.request().method() === 'PUT',
+    )
+    await page.getByLabel(/名声合計/).fill('6000')
+    await saved
+    // 遅れた完了応答（5150）が届いても、手動保存値6000のまま
+    await page.waitForTimeout(2500)
+    await expect(page.getByLabel(/名声合計/)).toHaveValue('6000')
+
+    await page.unroute('**/api/quests/*')
+    // 状態を戻す: 完了取消で5870、手動で5020へ
+    await page.getByLabel('永遠の愛の花束の状態').selectOption('in_progress')
+    await expect(page.getByLabel(/名声合計/)).toHaveValue('5870')
+    const restored = page.waitForResponse(
+      (res) =>
+        res.url().includes('/api/fame') && res.request().method() === 'PUT',
+    )
+    await page.getByLabel(/名声合計/).fill('5020')
+    await restored
+  })
+
   test('名声合計を入力するとレベル表示が変わり、保存される', async ({
     page,
   }) => {
@@ -272,6 +383,8 @@ test.describe.serial('主要フロー', () => {
       name: 'クエストの削除確認',
     })
     await expect(dialog).toContainText(editedName)
+    // 完了済みのため名声減算の案内が出る（0クランプを断定しない）
+    await expect(dialog).toContainText('最大で 200 pt 減ります（最低0pt）')
     // 開いたらキャンセルボタンにフォーカスが移る
     await expect(
       dialog.getByRole('button', { name: 'キャンセル' }),

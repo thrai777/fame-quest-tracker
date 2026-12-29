@@ -328,3 +328,26 @@ func TestCreationRecordsRoundTrip(t *testing.T) {
 		t.Errorf("duplicate ledger ids must be rejected")
 	}
 }
+
+// TestFameAutoAddPersistence: the automatic fame addition is
+// saved in the same state write as the status change, so it
+// survives a restart (and is not re-applied on reload).
+func TestFameAutoAddPersistence(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "quests.json")
+	s, err := NewWithDataFile(path)
+	if err != nil {
+		t.Fatalf("NewWithDataFile: %v", err)
+	}
+	if rec := doRequest(t, s, http.MethodPatch,
+		"/api/quests/eternal-love-bouquet", `{"status":"completed"}`); rec.Code != http.StatusOK {
+		t.Fatalf("PATCH complete: expected 200, got %d", rec.Code)
+	}
+
+	s2, err := NewWithDataFile(path)
+	if err != nil {
+		t.Fatalf("NewWithDataFile (reload): %v", err)
+	}
+	if s2.fameTotal != 5000 {
+		t.Errorf("fame after reload = %d; want 5000 (4870 + 130)", s2.fameTotal)
+	}
+}
