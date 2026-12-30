@@ -50,10 +50,16 @@ function authHeaders(): Record<string, string> {
 // 変更系リクエストに付ける。409後の再取得で新しい値に更新される。
 let stateGeneration: number | null = null
 
+// ヘッダーの整数値を読む。欠落・空文字・非数値は NaN にする
+// （Number('') は 0 になるため、空ヘッダーを 0 と誤読しない）
+function headerInt(res: Response, name: string): number {
+  const value = res.headers.get(name)
+  if (value === null || value.trim() === '') return NaN
+  return Number(value)
+}
+
 function noteGeneration(res: Response): void {
-  const value = res.headers.get('X-State-Generation')
-  if (value === null) return
-  const parsed = Number(value)
+  const parsed = headerInt(res, 'X-State-Generation')
   if (Number.isInteger(parsed)) stateGeneration = parsed
 }
 
@@ -95,12 +101,9 @@ function fameFromHeaders(res: Response): {
   fameDelta: number
   fameSeq: number | null
 } {
-  const total = res.headers.get('X-Fame-Total')
-  const delta = res.headers.get('X-Fame-Delta')
-  const seq = res.headers.get('X-Fame-Seq')
-  const parsedTotal = total === null ? NaN : Number(total)
-  const parsedDelta = delta === null ? NaN : Number(delta)
-  const parsedSeq = seq === null ? NaN : Number(seq)
+  const parsedTotal = headerInt(res, 'X-Fame-Total')
+  const parsedDelta = headerInt(res, 'X-Fame-Delta')
+  const parsedSeq = headerInt(res, 'X-Fame-Seq')
   return {
     // 安全整数を超える値は Number への変換で丸められるため、
     // 正確に読めない合計は「不明」として画面へ反映しない
