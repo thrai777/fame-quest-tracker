@@ -159,11 +159,6 @@ header h1 {
   width: 80px;
 }
 
-.date-input input[aria-invalid='true'],
-.quest-form-fields input[aria-invalid='true'] {
-  border-color: var(--danger-border);
-}
-
 .date-hint {
   color: var(--danger);
 }
@@ -437,6 +432,12 @@ header h1 {
   font: inherit;
 }
 
+/* 共通入力スタイルより後に置く（詳細度が同じため順序で勝たせる） */
+.date-input input[aria-invalid='true'],
+.quest-form-fields input[aria-invalid='true'] {
+  border-color: var(--danger-border);
+}
+
 .quest-form-fieldset {
   border: none;
   margin: 0;
@@ -482,7 +483,8 @@ header h1 {
 }
 
 ::placeholder {
-  color: #7d739c;
+  /* 背景 --panel-solid に対してコントラスト比 7.9:1 */
+  color: var(--muted);
 }
 
 /* キーボード操作時のフォーカスを金色で明示する */
