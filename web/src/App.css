@@ -1,3 +1,23 @@
+/* ゲームUI風ダーク（デザインA案）: 深紫＋金色の二重枠、明朝体の見出し。
+   素材・Webフォントは使わず、システムフォントのみで構成する。 */
+
+:root {
+  --gold: #d9b45b;
+  --gold-dim: #8a6d2f;
+  --gold-bright: #f0d488;
+  --ink: #e8dfc8;
+  --ink-dim: #cbbf9e;
+  --muted: #b7aacd;
+  --panel: rgba(38, 29, 61, 0.75);
+  --panel-solid: #1d1730;
+  --border: #4a3a6e;
+  --danger: #e89a9a;
+  --danger-border: #a04a4a;
+  --warn: #f0a868;
+  --ok: #9fc98f;
+  --serif: 'Hiragino Mincho ProN', 'Yu Mincho', 'Noto Serif JP', serif;
+}
+
 .app {
   max-width: 720px;
   margin: 0 auto;
@@ -5,23 +25,181 @@
 }
 
 header h1 {
-  font-size: 1.5rem;
+  font-family: var(--serif);
+  font-size: 1.6rem;
+  letter-spacing: 0.15em;
+  text-align: center;
+  color: var(--gold);
   margin: 0 0 4px;
 }
 
 .subtitle {
-  margin: 0 0 4px;
-  color: #555;
+  margin: 0 0 18px;
+  text-align: center;
+  font-size: 0.8rem;
+  letter-spacing: 0.2em;
+  color: var(--muted);
 }
 
 .summary {
-  margin: 0 0 8px;
-  font-weight: 600;
+  margin: 22px 0 10px;
+  text-align: center;
+  font-family: var(--serif);
+  font-size: 0.95rem;
+  letter-spacing: 0.1em;
+  color: var(--gold);
+}
+
+.summary::before,
+.summary::after {
+  content: ' ◆ ';
+  color: var(--gold-dim);
+  font-size: 0.6rem;
+  vertical-align: middle;
+}
+
+/* 名声パネル: 金色の二重枠 */
+.fame {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  margin-top: 8px;
+  padding: 16px;
+  border: 1px solid var(--gold-dim);
+  border-radius: 4px;
+  background: linear-gradient(
+    180deg,
+    rgba(58, 42, 94, 0.35),
+    rgba(20, 16, 31, 0.6)
+  );
+  box-shadow:
+    inset 0 0 0 3px #14101f,
+    inset 0 0 0 4px rgba(217, 180, 91, 0.4);
+  font-size: 0.9rem;
+}
+
+.fame-level {
+  font-family: var(--serif);
+  font-size: 1.8rem;
+  font-weight: 700;
+  color: var(--gold);
+  line-height: 1;
+}
+
+.fame-input {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-dim);
+}
+
+.fame-input input,
+.date-input input {
+  padding: 6px 10px;
+  border: 1px solid var(--gold-dim);
+  border-radius: 4px;
+  background: var(--panel-solid);
+  color: var(--ink);
+  font: inherit;
+  text-align: center;
+}
+
+.fame-input input {
+  width: 100px;
+}
+
+.fame-progress {
+  flex-basis: 100%;
+  height: 10px;
+  background: #2a2140;
+  border: 1px solid var(--gold-dim);
+  border-radius: 5px;
+  overflow: hidden;
+}
+
+.fame-progress-bar {
+  height: 100%;
+  background: linear-gradient(90deg, var(--gold-dim), var(--gold-bright));
+  transition: width 0.3s ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fame-progress-bar {
+    transition: none;
+  }
+}
+
+/* 完了・取消などで名声が自動で動いたときの一時表示 */
+.fame-notice {
+  font-weight: 700;
+  color: var(--gold-bright);
+}
+
+.current-date {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  margin-top: 12px;
+  padding: 10px 16px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--panel);
+  font-size: 0.9rem;
+}
+
+.date-input {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.date-input input {
+  width: 80px;
+}
+
+.date-hint {
+  color: var(--danger);
+}
+
+.data-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  font-size: 0.9rem;
+}
+
+.data-button {
+  padding: 6px 14px;
+  border: 1px solid var(--gold-dim);
+  border-radius: 4px;
+  background: #2a2140;
+  color: var(--ink);
+  font: inherit;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.data-button:hover:not(:disabled) {
+  border-color: var(--gold);
+  color: var(--gold-bright);
+}
+
+.data-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.data-message {
+  color: var(--ok);
 }
 
 .quest-list {
   list-style: none;
-  margin: 16px 0 0;
+  margin: 0;
   padding: 0;
   display: flex;
   flex-direction: column;
@@ -29,10 +207,20 @@ header h1 {
 }
 
 .quest-card {
-  border: 1px solid #ddd;
-  border-radius: 8px;
-  padding: 12px 16px;
-  background: #fff;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--gold);
+  border-radius: 4px;
+  padding: 14px;
+  background: var(--panel);
+}
+
+/* 期日が近い・過ぎたクエストは左枠とバッジで目立たせる */
+.quest-card-warn {
+  border-left-color: #e07a4a;
+}
+
+.quest-card-overdue {
+  border-left-color: #d9534f;
 }
 
 .quest-head {
@@ -43,14 +231,18 @@ header h1 {
 }
 
 .quest-name {
+  font-family: var(--serif);
   font-weight: 700;
+  font-size: 1.05rem;
 }
 
 .status {
   font-size: 0.8rem;
-  padding: 2px 8px;
+  padding: 2px 10px;
   border-radius: 999px;
-  border: 1px solid #ccc;
+  border: 1px solid var(--gold-dim);
+  background: var(--panel-solid);
+  color: var(--ink-dim);
   white-space: nowrap;
 }
 
@@ -65,18 +257,18 @@ header h1 {
 }
 
 .status-in_progress {
-  background: #e8f3ff;
-  border-color: #9ec7f5;
+  border-color: var(--gold);
+  color: var(--gold);
 }
 
 .status-completed {
-  background: #e6f7e6;
-  border-color: #9ad69a;
+  border-color: #5e8a4a;
+  color: var(--ok);
 }
 
 .status-failed {
-  background: #fdeaea;
-  border-color: #f0a3a3;
+  border-color: var(--danger-border);
+  color: var(--danger);
 }
 
 .quest-meta {
@@ -84,14 +276,40 @@ header h1 {
   flex-wrap: wrap;
   gap: 6px 12px;
   margin-top: 6px;
-  color: #444;
+  color: var(--muted);
   font-size: 0.9rem;
 }
 
 .quest-note {
   margin-top: 6px;
-  color: #666;
+  color: var(--muted);
   font-size: 0.9rem;
+}
+
+.deadline-badge {
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  font-size: 0.8rem;
+  white-space: nowrap;
+}
+
+.deadline-ok {
+  color: var(--ok);
+}
+
+.deadline-warn {
+  background: rgba(224, 122, 74, 0.15);
+  border-color: #e07a4a;
+  color: var(--warn);
+  font-weight: 700;
+}
+
+.deadline-overdue {
+  background: rgba(217, 83, 79, 0.18);
+  border-color: #d9534f;
+  color: #f2a49e;
+  font-weight: 700;
 }
 
 .delivery {
@@ -100,7 +318,7 @@ header h1 {
 
 .delivery-text {
   font-size: 0.9rem;
-  margin-bottom: 4px;
+  margin-bottom: 6px;
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -113,14 +331,20 @@ header h1 {
 }
 
 .delivery-controls button {
-  width: 28px;
-  height: 28px;
-  border: 1px solid #ccc;
-  border-radius: 6px;
-  background: #fff;
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--gold-dim);
+  border-radius: 4px;
+  background: #2a2140;
+  color: var(--ink);
   font-size: 1rem;
   line-height: 1;
   cursor: pointer;
+}
+
+.delivery-controls button:hover:not(:disabled) {
+  border-color: var(--gold);
+  color: var(--gold-bright);
 }
 
 .delivery-controls button:disabled {
@@ -128,151 +352,59 @@ header h1 {
   opacity: 0.4;
 }
 
-.fame {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 16px;
-  margin-top: 8px;
-  padding: 10px 12px;
-  border: 1px solid #ddd;
-  border-radius: 8px;
-  background: #fafafa;
-  font-size: 0.9rem;
-}
-
-.fame-input {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.fame-input input {
-  width: 90px;
-  padding: 4px 6px;
-  border: 1px solid #ccc;
-  border-radius: 6px;
-  font: inherit;
-}
-
-.fame-level {
-  font-weight: 700;
-}
-
-/* 完了・取消などで名声が自動で動いたときの一時表示 */
-.fame-notice {
-  font-weight: 700;
-  color: #1a7f37;
-}
-
-.data-controls {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  margin-top: 8px;
-  font-size: 0.9rem;
-}
-
-.data-button {
-  padding: 6px 12px;
-  border: 1px solid #ccc;
-  border-radius: 6px;
-  background: #fff;
-  color: inherit;
-  font: inherit;
-  text-decoration: none;
-  cursor: pointer;
-}
-
-.data-message {
-  color: #2e7d32;
-}
-
 .progress {
   height: 8px;
-  background: #eee;
-  border-radius: 999px;
+  background: #2a2140;
+  border: 1px solid var(--gold-dim);
+  border-radius: 5px;
   overflow: hidden;
 }
 
 .progress-bar {
   height: 100%;
-  background: #4a90d9;
+  background: linear-gradient(90deg, #5e8a4a, #a8d488);
 }
 
-.error {
-  color: #b00020;
-}
-
-.current-date {
+.quest-actions {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 16px;
-  margin-top: 8px;
-  padding: 10px 12px;
-  border: 1px solid #ddd;
-  border-radius: 8px;
-  background: #fafafa;
-  font-size: 0.9rem;
+  gap: 8px;
+  margin-top: 10px;
 }
 
-.date-input {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
+.quest-actions .data-button {
+  padding: 4px 12px;
+  font-size: 0.85rem;
 }
 
-.date-input input {
-  width: 70px;
-  padding: 4px 6px;
-  border: 1px solid #ccc;
-  border-radius: 6px;
-  font: inherit;
+.danger-button {
+  color: var(--danger);
+  border-color: var(--danger-border);
 }
 
-.date-input input[aria-invalid='true'] {
-  border-color: #b00020;
-}
-
-.date-hint {
-  color: #b00020;
-}
-
-.deadline-badge {
-  padding: 1px 8px;
-  border-radius: 999px;
-  border: 1px solid #ccc;
-  font-size: 0.8rem;
-  white-space: nowrap;
-}
-
-.deadline-warn {
-  background: #fff4d6;
-  border-color: #e0b84f;
-  color: #7a5a00;
-  font-weight: 700;
-}
-
-.deadline-overdue {
-  background: #fdeaea;
-  border-color: #f0a3a3;
-  color: #b00020;
-  font-weight: 700;
+.danger-button:hover:not(:disabled) {
+  border-color: var(--danger);
+  color: #f2c1c1;
 }
 
 .quest-form {
   margin-top: 16px;
-  padding: 12px 16px;
-  border: 1px solid #ddd;
-  border-radius: 8px;
-  background: #fafafa;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--panel);
 }
 
 .quest-form h2 {
+  font-family: var(--serif);
   font-size: 1rem;
-  margin: 0 0 8px;
+  letter-spacing: 0.1em;
+  color: var(--gold);
+  margin: 0 0 10px;
+}
+
+.quest-edit-form {
+  margin-top: 12px;
+  background: rgba(20, 16, 31, 0.6);
 }
 
 .quest-form-fields {
@@ -287,63 +419,23 @@ header h1 {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  color: var(--ink-dim);
 }
 
 .quest-form-fields input[type='text'],
 .quest-form-fields input[type='number'] {
-  padding: 4px 6px;
-  border: 1px solid #ccc;
-  border-radius: 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--gold-dim);
+  border-radius: 4px;
+  background: var(--panel-solid);
+  color: var(--ink);
   font: inherit;
 }
 
+/* 共通入力スタイルより後に置く（詳細度が同じため順序で勝たせる） */
+.date-input input[aria-invalid='true'],
 .quest-form-fields input[aria-invalid='true'] {
-  border-color: #b00020;
-}
-
-.data-button:disabled {
-  cursor: not-allowed;
-  opacity: 0.5;
-}
-
-.quest-actions {
-  display: flex;
-  gap: 8px;
-  margin-top: 10px;
-}
-
-.quest-actions .data-button {
-  padding: 4px 10px;
-  font-size: 0.85rem;
-}
-
-.danger-button {
-  color: #b00020;
-  border-color: #e0a3a3;
-}
-
-.quest-edit-form {
-  margin-top: 12px;
-  background: #fff;
-}
-
-.quest-form-actions {
-  display: flex;
-  gap: 8px;
-}
-
-.dialog {
-  background: #fff;
-  border: none;
-  border-radius: 8px;
-  padding: 20px;
-  max-width: 360px;
-  width: calc(100% - 32px);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.2);
-}
-
-.dialog::backdrop {
-  background: rgba(0, 0, 0, 0.4);
+  border-color: var(--danger-border);
 }
 
 .quest-form-fieldset {
@@ -351,6 +443,33 @@ header h1 {
   margin: 0;
   padding: 0;
   min-width: 0;
+}
+
+.quest-form-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.error {
+  color: var(--danger);
+}
+
+.dialog {
+  background: var(--panel-solid);
+  color: var(--ink);
+  border: 1px solid var(--gold-dim);
+  border-radius: 4px;
+  padding: 20px;
+  max-width: 360px;
+  width: calc(100% - 32px);
+  box-shadow:
+    inset 0 0 0 3px #14101f,
+    inset 0 0 0 4px rgba(217, 180, 91, 0.4),
+    0 8px 24px rgba(0, 0, 0, 0.5);
+}
+
+.dialog::backdrop {
+  background: rgba(10, 8, 18, 0.7);
 }
 
 .dialog p {
@@ -361,4 +480,15 @@ header h1 {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
+}
+
+::placeholder {
+  /* 背景 --panel-solid に対してコントラスト比 7.9:1 */
+  color: var(--muted);
+}
+
+/* キーボード操作時のフォーカスを金色で明示する */
+:focus-visible {
+  outline: 2px solid var(--gold-bright);
+  outline-offset: 2px;
 }

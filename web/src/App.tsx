@@ -105,8 +105,12 @@ function QuestCard({
   onDeleteClick,
   children,
 }: QuestCardProps) {
+  const cardClass =
+    daysRemaining !== null && deadlineLevel(daysRemaining) !== 'ok'
+      ? `quest-card quest-card-${deadlineLevel(daysRemaining)}`
+      : 'quest-card'
   return (
-    <li className="quest-card">
+    <li className={cardClass}>
       <div className="quest-head">
         <span className="quest-name">{quest.name}</span>
         <select
@@ -1083,15 +1087,8 @@ export default function App() {
   return (
     <div className="app">
       <header>
-        <h1>fame-quest-tracker</h1>
-        <p className="subtitle">
-          『ファイアーエムブレム 万紫千紅』人助け・名声管理
-        </p>
-        {!loading && !error && (
-          <p className="summary">
-            進行中 {inProgress.length} 件 ・ 獲得予定 {totalPoints} pt
-          </p>
-        )}
+        <h1>名声クエスト帳</h1>
+        <p className="subtitle">人助け・名声管理</p>
         <div className="fame">
           <label className="fame-input">
             名声合計
@@ -1124,6 +1121,23 @@ export default function App() {
               {fameNotice.text}
             </span>
           )}
+          <div
+            className="fame-progress"
+            role="progressbar"
+            aria-label={
+              fame.level < 12
+                ? `名声レベル${fame.level}の進捗 ${fame.percent}%、次のレベルまであと${fame.toNextLevel}pt`
+                : '名声レベル上限到達'
+            }
+            aria-valuenow={fame.percent}
+            aria-valuemin={0}
+            aria-valuemax={100}
+          >
+            <div
+              className="fame-progress-bar"
+              style={{ width: `${fame.percent}%` }}
+            />
+          </div>
         </div>
         <div className="current-date">
           <label className="date-input">
@@ -1181,6 +1195,11 @@ export default function App() {
             onConflict={handleConflict}
             disabled={refreshing}
           />
+        )}
+        {!loading && !error && (
+          <p className="summary">
+            進行中 {inProgress.length} 件 ・ 獲得予定 {totalPoints} pt
+          </p>
         )}
         {!loading && !error && (
           <ul className="quest-list">

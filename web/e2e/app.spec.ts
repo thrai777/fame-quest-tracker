@@ -68,7 +68,7 @@ test.describe.serial('主要フロー', () => {
     await page.goto('/')
 
     await expect(
-      page.getByRole('heading', { name: 'fame-quest-tracker' }),
+      page.getByRole('heading', { name: '名声クエスト帳' }),
     ).toBeVisible()
     await expect(questCard(page, '永遠の愛の花束')).toBeVisible()
     await expect(questCard(page, 'サラミス迎賓館への野菜納入')).toBeVisible()
@@ -78,6 +78,10 @@ test.describe.serial('主要フロー', () => {
     await expect(page.getByLabel(/名声合計/)).toHaveValue('4870')
     await expect(page.getByText('名声 Lv6')).toBeVisible()
     await expect(page.getByText('Lv7まであと 930 pt')).toBeVisible()
+    // Lv6帯（4800〜5800）のうち4870ptは7%
+    await expect(
+      page.getByRole('progressbar', { name: /名声レベル6の進捗/ }),
+    ).toHaveAttribute('aria-valuenow', '7')
 
     // ゲーム内日付7/29から期日9/1までは32日
     await expect(page.getByLabel(/ゲーム内日付/)).toHaveValue('7/29')

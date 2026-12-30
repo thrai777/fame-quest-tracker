@@ -147,6 +147,7 @@ npm run test:e2e
 - [x] Cloud Run + Neon へ公開（v0.1）
 - [x] Playwright E2Eテスト（主要フロー、CIでも実行）
 - [x] デプロイ自動化（GitHub Actions＋Workload Identity Federation、CI成功後にCloud Runへ）
+- [x] デザイン・UX見直し（ゲームUI風ダーク：深紫＋金色の二重枠、明朝体の見出し、名声進捗バー。素材・Webフォント不使用）
 - [ ] 独自ドメイン（v0.2）
 
 ## 開発ルール
