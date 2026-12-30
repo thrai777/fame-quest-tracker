@@ -140,4 +140,50 @@ describe('名声合計の取得・保存', () => {
     stubFetch({ total: '5000' })
     await expect(updateFameTotal(5000)).rejects.toThrow('範囲外')
   })
+
+  // 世代（X-State-Generation）はモジュール状態に保持されるため、
+  // 空文字・欠落ヘッダーで上書きされないことを独立した
+  // モジュールで検証する（空文字を Number('') === 0 と誤読する
+  // 回帰の防止）
+  it.each([
+    ['空文字', { 'X-State-Generation': '' }],
+    ['欠落', {}],
+  ])(
+    '世代ヘッダーが%sでも取得済みの世代を保持して次の更新に送る',
+    async (_label, generationHeaders) => {
+      vi.resetModules()
+      const api = await import('./api')
+      const responses = [
+        new Response(JSON.stringify({ total: 4870 }), {
+          headers: {
+            'Content-Type': 'application/json',
+            'X-State-Generation': '7',
+          },
+        }),
+        new Response(JSON.stringify({ total: 4870 }), {
+          headers: {
+            'Content-Type': 'application/json',
+            ...generationHeaders,
+          },
+        }),
+        new Response(JSON.stringify({ total: 5000 }), {
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      ]
+      const fetchMock = vi.fn(async () => responses.shift() as Response)
+      vi.stubGlobal('fetch', fetchMock)
+
+      await api.fetchFameTotal()
+      await api.fetchFameTotal()
+      await api.updateFameTotal(5000)
+
+      expect(fetchMock).toHaveBeenLastCalledWith(
+        '/api/fame',
+        expect.objectContaining({
+          method: 'PUT',
+          headers: expect.objectContaining({ 'X-State-Generation': '7' }),
+        }),
+      )
+    },
+  )
 })
