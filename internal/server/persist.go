@@ -48,14 +48,14 @@ type state struct {
 	// requires restoring a pre-ledger state first.
 	CreationRecords []creationRecord `json:"creationRecords,omitempty"`
 	// FameSeq orders fame snapshots for the web UI (see
-	// Server.fameSeq). This version only reads and preserves it:
-	// it never writes the field into a document that did not
-	// already carry it, so rolling back to a version from before
-	// the field existed stays possible (such versions reject
-	// unknown fields). A later version starts writing it once
-	// this compat-read version is the rollback target. Until
-	// then the storage version, which is already persisted and
-	// monotonic, anchors the order (see newWithStorage).
+	// Server.fameSeq). Persisted with every state write so a
+	// restart never resets the order below what an already-open
+	// screen has seen; the storage version anchors it as well
+	// (see newWithStorage). Omitted when zero. Note: versions
+	// before the compat-read release reject documents that
+	// carry it (unknown field), like CreationRecords above;
+	// that release reads and preserves it, so it is the oldest
+	// safe rollback target once this field has been written.
 	FameSeq int64 `json:"fameSeq,omitempty"`
 }
 

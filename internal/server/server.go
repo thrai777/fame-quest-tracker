@@ -44,16 +44,11 @@ type Server struct {
 	// on resync (see adoptLoadedLocked). It is distinct from
 	// generation, which only identifies a whole state
 	// replacement (restore / old-version import).
-	fameSeq int64
-	// persistedFameSeq is state.FameSeq as loaded from storage.
-	// This version preserves it when writing but never starts
-	// writing it into a document that did not carry it, keeping
-	// rollback to a pre-field version possible (see persist.go).
-	persistedFameSeq int64
-	currentDate      string // in-game date "month/day", empty when unset
-	generation       int64
-	store            storage // nil means in-memory only
-	storeVersion     int64   // version of the state as loaded from store
+	fameSeq      int64
+	currentDate  string // in-game date "month/day", empty when unset
+	generation   int64
+	store        storage // nil means in-memory only
+	storeVersion int64   // version of the state as loaded from store
 	// needsResync is set when a save failed and reloading from
 	// storage failed too: memory may hold a change that was
 	// reported as failed (or miss one whose commit actually
@@ -86,15 +81,14 @@ func newWithStorage(store storage) (*Server, error) {
 		return nil, err
 	}
 	return &Server{
-		quests:           st.Quests,
-		creationRecords:  st.CreationRecords,
-		fameTotal:        st.FameTotal,
-		fameSeq:          max(st.FameSeq, version),
-		persistedFameSeq: st.FameSeq,
-		currentDate:      st.CurrentDate,
-		generation:       st.Generation,
-		store:            store,
-		storeVersion:     version,
+		quests:          st.Quests,
+		creationRecords: st.CreationRecords,
+		fameTotal:       st.FameTotal,
+		fameSeq:         max(st.FameSeq, version),
+		currentDate:     st.CurrentDate,
+		generation:      st.Generation,
+		store:           store,
+		storeVersion:    version,
 	}, nil
 }
 
@@ -103,7 +97,7 @@ func (s *Server) currentState() state {
 	return state{
 		Version:         stateVersion,
 		FameTotal:       s.fameTotal,
-		FameSeq:         s.persistedFameSeq,
+		FameSeq:         s.fameSeq,
 		CurrentDate:     s.currentDate,
 		Generation:      s.generation,
 		Quests:          s.quests,
@@ -179,12 +173,6 @@ func (s *Server) saveLocked() error {
 		// saves, and a later fame write here must not publish
 		// below it.
 		s.fameSeq = max(s.fameSeq, version)
-		if s.persistedFameSeq != 0 {
-			// The document already carries the field, so
-			// keeping it current adds no new incompatibility
-			// and keeps the anchor at the last published seq.
-			s.persistedFameSeq = s.fameSeq
-		}
 		return nil
 	}
 	if st, version, lerr := s.store.load(); lerr == nil {
@@ -209,7 +197,6 @@ func (s *Server) adoptLoadedLocked(st state, version int64) {
 	// was at most the storage version (or persisted fameSeq)
 	// of the save that backed it, and both only move forward.
 	s.fameSeq = max(st.FameSeq, version)
-	s.persistedFameSeq = st.FameSeq
 	s.creationRecords = st.CreationRecords
 	s.currentDate, s.generation = st.CurrentDate, st.Generation
 	s.storeVersion = version
