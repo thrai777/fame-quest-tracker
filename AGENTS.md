@@ -1,63 +1,63 @@
 # AGENTS.md
 
-Working assumptions for AI coding agents. For details, refer to the README (overview and quickest setup) and `docs/` — `docs/api.md` (API, response headers, conflict behavior), `docs/architecture.md` (authentication, state storage, concurrency), `docs/operations.md` (deployment, restore, rollback, tests), and `docs/adr/` (reasons for major technology choices). Do not duplicate them here.
+AIコーディングエージェント向けの作業前提。詳細は README（概要と最短の起動手順）と `docs/` — `docs/api.md`（API・応答ヘッダー・競合時の仕様）、`docs/architecture.md`（認証・状態保存・同時実行）、`docs/operations.md`（デプロイ・復元・切戻し・テスト）、`docs/adr/`（主要な技術選定の理由）— を参照すること（ここでは重複させない）。
 
-## Project Overview
+## プロジェクト概要
 
-- A personal web app for managing help-people quests and fame points in 『ファイアーエムブレム 万紫千紅』
-- API: Go (`net/http`, standard-library-centric). The frontend is React + TypeScript + Vite in `web/`, and the build output is bundled into the Go binary via `go:embed`
-- Production: Cloud Run + Neon Postgres. Authentication is Google login with only one allowed account — a **single-user assumption** (multi-user support is not implemented)
-- Local development runs without authentication, using JSON file storage
+- 『ファイアーエムブレム 万紫千紅』の人助けクエストと名声ポイントを管理する個人用Webアプリ
+- API: Go（net/http、標準ライブラリ中心）。フロントエンドは `web/` の React + TypeScript + Vite で、ビルド成果物は `go:embed` でGoバイナリに同梱される
+- 本番: Cloud Run + Neon Postgres。認証はGoogleログインで、許可アカウントは1つだけの**単一ユーザー前提**（複数ユーザー対応は未実装）
+- ローカル開発は認証なし・JSONファイル保存で動く
 
-## Development Commands
+## 開発コマンド
 
-`mise.toml` is the source of truth for tool versions (Go / Node / golangci-lint). Run `mise install` first.
+ツール（Go / Node / golangci-lint）のバージョンは `mise.toml` が正。まず `mise install` すること。
 
 ```bash
 # Go
-gofmt -l .                  # output must be empty
+gofmt -l .                  # 出力が空であること
 go vet ./...
-go test -race ./...         # Postgres integration tests run only when FQT_TEST_DATABASE_URL is set (run in CI)
+go test -race ./...         # Postgres統合テストは FQT_TEST_DATABASE_URL 設定時のみ（CIで実行）
 golangci-lint run ./...
 
-# Frontend (web/)
+# フロントエンド（web/）
 npm ci
 npm run lint                # oxlint
-npm run format:check        # Prettier (singleQuote / no semicolons)
-npm test                    # Vitest (boundary values of pure logic)
+npm run format:check        # Prettier（singleQuote / セミコロンなし）
+npm test                    # Vitest（純粋ロジックの境界値）
 npm run build
-npm run test:e2e            # Playwright (first time only: npx playwright install chromium)
+npm run test:e2e            # Playwright（初回のみ npx playwright install chromium）
 
-# Run locally
-go run ./cmd/server         # API (loopback only by default)
-cd web && npm run dev       # frontend dev server
+# ローカル起動
+go run ./cmd/server         # API（既定はループバックのみ）
+cd web && npm run dev       # フロント開発サーバー
 ```
 
-CI (`.github/workflows/ci.yml`) has four jobs: go / web / docker / e2e. Run the same checks locally according to what you changed.
+CI（`.github/workflows/ci.yml`）は go / web / docker / e2e の4ジョブ。変更箇所に応じてローカルでも同じ確認を回すこと。
 
-## Development Rules
+## 開発ルール
 
-- All changes go through a branch + Pull Request. Never push directly to `main`
-- Manage improvements and bugs as GitHub Issues, and write `Closes #N` in the PR body so they close automatically on merge
-- For PRs that change the UI, attach screenshots showing the change to the PR body. Take them against a locally running instance (e.g. the Playwright E2E environment) using seed data. Attach them with `gh pr create/edit --attach './shot.png#説明'` (gh 2.99.0 or later), and **never commit image files to the repository**
-- When adding or changing dependencies, tools, or CI actions, do not write a version from memory; check the latest version at that moment first (including pins in `mise.toml` and base images in the Dockerfile). Leave ongoing updates to Dependabot / Renovate
-- Auto-merge is only for Dependabot / Renovate bot PRs (patch/minor). Human PRs are merged manually; agents must not merge on their own
+- 変更は必ずブランチ + Pull Request 経由。`main` へ直接pushしない
+- 改善・不具合はGitHub Issueで管理し、PR本文に `Closes #N` を書いてマージ時に自動クローズさせる
+- 画面（UI）を変更するPRでは、変更が分かるスクリーンショットをPR本文に貼る。撮影はPlaywrightのE2E環境等でローカル起動し、シードデータの画面で行う。貼り付けは `gh pr create/edit --attach './shot.png#説明'`（gh 2.99.0以降）を使い、**画像ファイルをリポジトリにコミットしない**
+- 依存ライブラリ・ツール・CIアクションを追加／変更するときは、記憶にあるバージョンを書かず、その時点の最新バージョンを確認してから書く（`mise.toml` のピンやDockerfileのベースイメージも含む）。継続的な更新はDependabot / Renovateに任せる
+- 自動マージはDependabot / RenovateのボットPR（patch/minor）のみ。人間のPRは手動マージで、エージェントが勝手にマージしない
 
-## Design Assumptions (do not break these)
+## 設計の前提（壊さないこと）
 
-- **Automatic fame accrual**: Completing a quest adds its points to the fame total; un-completing it, transitioning it to failed, or deleting a completed quest subtracts them. Editing the points of a completed quest reflects only the difference. Manual input (`PUT /api/fame`) is for corrections, and automatic accrual after an overwrite stacks on top of that value. Resending or double-submitting the same completion never double-counts (the server computes the difference from the state transition)
-- **Protection against concurrent operations**: Saves are guarded by optimistic locking via a version column (on conflict, reload and return 409), a screen generation check (`X-State-Generation`; changes from a screen predating a full data replacement get 409), and an idempotency key for quest creation (`idempotencyKey` and the creation ledger `creationRecords`). The fame display uses `X-Fame-Seq` to prevent stale responses from rolling it back
-- **State storage**: In Postgres, one jsonb row in the `app_state` table plus `state_history` (latest 200 entries). The server holds state in memory and writes it back. The schema is managed with goose migrations (`internal/server/migrations/`), and queries are generated with sqlc (`sqlc.yaml`; regenerate with `go tool sqlc generate`). Neon is assumed to use a direct connection, not a pooled one (see `docs/operations.md` for why; the rationale for the jsonb state model is in `docs/adr/0001-state-as-jsonb.md`)
-- **Authentication is fail-closed**: If any authentication environment variable is set, all of them are required. In a public configuration (when `FQT_DATABASE_URL` is set), the server refuses to start if authentication is not configured. Locally (file storage, no authentication), the default listen address is loopback only
-- Validate input strictly (unknown fields, distinguishing missing vs. null vs. 0, upper limits). Do not lower the existing validation standard
+- **名声の自動加算**: クエスト完了でポイントが名声合計に加算され、完了取消・失敗への遷移・完了済みクエストの削除で減算される。完了済みクエストのポイント編集は差分だけ反映。手動入力（`PUT /api/fame`）は修正用で、上書き後の自動加算はその値に積み上がる。同じ完了の再送・二重送信で二重加算されない（サーバー側で状態遷移から差分を計算する）
+- **並行操作の保護**: 保存はバージョン列による楽観的ロック（競合時は再読込して409）、画面の世代チェック（`X-State-Generation`、全データ置き換え前の画面からの変更は409）、クエスト作成の冪等キー（`idempotencyKey` と作成台帳 `creationRecords`）で守る。名声表示は `X-Fame-Seq` で古い応答による巻き戻りを防ぐ
+- **状態の保存**: Postgresでは `app_state` テーブルの jsonb 1行 + `state_history`（直近200件）。サーバーは状態をメモリに保持して書き戻す。スキーマはgooseマイグレーション（`internal/server/migrations/`）、クエリはsqlc生成（`sqlc.yaml`、再生成は `go tool sqlc generate`）。Neonはプール接続ではなく直接接続が前提（理由は `docs/operations.md`、jsonb状態モデルの理由は `docs/adr/0001-state-as-jsonb.md`）
+- **認証はfail-closed**: 認証系環境変数が1つでもあれば全部必須。公開構成（`FQT_DATABASE_URL` 設定時）で認証未設定なら起動を拒否する。ローカル（ファイル保存・認証なし）の既定待受はループバックのみ
+- 入力検証は厳格に（未知フィールド・欠落とnullと0の区別・上限値）。既存の検証水準を下げない
 
-## Prohibited
+## 禁止事項
 
-- Do not write connection details — connection strings, hostnames, public URLs, project numbers, region names, etc. — in the README, `docs/`, code, logs, PRs, or Issues (this is a public repository, so run logs are public too)
-- Keep secrets (DB connection strings, OAuth secrets, session keys, etc.) only in Secret Manager. Never write them in the repository, chat, or PRs
-- Do not use copyrighted assets, images, or fonts (the design is built only from system fonts and CSS)
+- README・`docs/`・コード・ログ・PR・Issueに、接続文字列・ホスト名・公開URL・プロジェクト番号・リージョン名などの接続先情報を書かない（公開リポジトリのため実行ログも公開される）
+- シークレット（DB接続文字列、OAuthシークレット、セッション鍵等）はSecret Managerのみに置く。リポジトリ・チャット・PRに書かない
+- 著作権のある素材・画像・フォントを使わない（デザインはシステムフォントとCSSのみで構成している）
 
-## Deployment
+## デプロイ
 
-- When CI succeeds after a merge to `main`, deployment happens automatically (traffic switches after the candidate revision passes its health check, and rolls back automatically on failure). In other words, **merge = production release**, so confirm all CI checks pass before merging
-- A successful PR CI run alone does not deploy. Connection details are passed via GitHub Actions variables and masked in logs. Deployment, restore, and rollback procedures are in `docs/operations.md`; the safety conditions are recorded in `docs/adr/0004-auto-deploy-safety.md`
+- `main` へのマージでCIが成功すると自動デプロイされる（候補リビジョンのヘルスチェック後にトラフィック切替、失敗時は自動で戻す）。つまり**マージ＝本番反映**なので、マージ前にCI全通過を確認すること
+- PRのCI成功だけではデプロイされない。接続先はGitHub Actionsのvariablesで渡し、ログではマスクしている。デプロイ・復元・切戻しの手順は `docs/operations.md`、安全条件は `docs/adr/0004-auto-deploy-safety.md` に記録している
