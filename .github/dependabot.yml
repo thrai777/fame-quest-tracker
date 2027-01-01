@@ -32,6 +32,20 @@ updates:
           - "minor"
           - "patch"
 
+  # OpenAPI 型生成ツールの npm パッケージ（api/ に分離。理由は api/package.json 参照）
+  - package-ecosystem: "npm"
+    directory: "/api"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "09:00"
+      timezone: "Asia/Tokyo"
+    groups:
+      api-npm-minor-patch:
+        update-types:
+          - "minor"
+          - "patch"
+
   # GitHub Actions のバージョン
   - package-ecosystem: "github-actions"
     directory: "/"
