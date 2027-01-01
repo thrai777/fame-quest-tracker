@@ -30,6 +30,15 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
+      - name: sqlc generate diff check
+        run: |
+          go tool sqlc generate
+          if [ -n "$(git status --porcelain -- internal/server/db)" ]; then
+            echo "sqlc generated code is out of date. Run 'go tool sqlc generate' and commit the result."
+            git diff -- internal/server/db
+            git status --porcelain -- internal/server/db
+            exit 1
+          fi
       - name: Format check
         run: test -z "$(gofmt -l .)"
       - name: Vet
