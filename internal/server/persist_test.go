@@ -351,3 +351,56 @@ func TestFameAutoAddPersistence(t *testing.T) {
 		t.Errorf("fame after reload = %d; want 5000 (4870 + 130)", s2.fameTotal)
 	}
 }
+
+// TestFameSeqCompatRead: a state document carrying fameSeq (as a
+// later version writes it) must decode, and a server loaded from
+// a document without the field must not start writing it, so
+// rollback to a pre-field version stays possible.
+func TestFameSeqCompatRead(t *testing.T) {
+	st, err := decodeState([]byte(
+		`{"version":2,"fameTotal":5000,"currentDate":"7/29",` +
+			`"generation":0,"quests":[],"fameSeq":42}`))
+	if err != nil {
+		t.Fatalf("decodeState with fameSeq: %v", err)
+	}
+	if st.FameSeq != 42 {
+		t.Errorf("decoded FameSeq = %d; want 42", st.FameSeq)
+	}
+	if _, err := decodeState([]byte(
+		`{"version":2,"fameTotal":5000,"quests":[],"fameSeq":-1}`)); err == nil {
+		t.Error("decodeState with negative fameSeq: expected error")
+	}
+
+	// Without the field on load, saves must not introduce it.
+	fake := &fakeStorage{}
+	s, err := newWithStorage(fake)
+	if err != nil {
+		t.Fatalf("newWithStorage: %v", err)
+	}
+	if rec := doRequest(t, s, http.MethodPut, "/api/fame",
+		`{"total":5000}`); rec.Code != http.StatusOK {
+		t.Fatalf("PUT /api/fame: expected 200, got %d", rec.Code)
+	}
+	data, err := json.Marshal(fake.saves[len(fake.saves)-1])
+	if err != nil {
+		t.Fatalf("marshal saved state: %v", err)
+	}
+	if strings.Contains(string(data), "fameSeq") {
+		t.Errorf("saved state introduced fameSeq: %s", data)
+	}
+
+	// With the field on load, it is preserved (and kept current).
+	fake2 := &fakeStorage{st: seedState(), loaded: true}
+	fake2.st.FameSeq = 42
+	s2, err := newWithStorage(fake2)
+	if err != nil {
+		t.Fatalf("newWithStorage (with fameSeq): %v", err)
+	}
+	if rec := doRequest(t, s2, http.MethodPut, "/api/fame",
+		`{"total":5000}`); rec.Code != http.StatusOK {
+		t.Fatalf("PUT /api/fame: expected 200, got %d", rec.Code)
+	}
+	if got := fake2.saves[len(fake2.saves)-1].FameSeq; got != 42 {
+		t.Errorf("preserved FameSeq = %d; want 42", got)
+	}
+}

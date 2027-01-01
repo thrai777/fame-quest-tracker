@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"strconv"
 	"testing"
 
 	"github.com/thrai777/fame-quest-tracker/internal/domain"
@@ -396,5 +397,99 @@ func TestPostgresStorage(t *testing.T) {
 	}
 	if saveCount != 2 {
 		t.Errorf("save history rows = %d, want 2", saveCount)
+	}
+}
+
+func fameSeqOf(t *testing.T, rec interface{ Header() http.Header }) int64 {
+	t.Helper()
+	seq, err := strconv.ParseInt(rec.Header().Get(fameSeqHeader), 10, 64)
+	if err != nil {
+		t.Fatalf("parse %s %q: %v", fameSeqHeader,
+			rec.Header().Get(fameSeqHeader), err)
+	}
+	return seq
+}
+
+// TestFameSeqAcrossInstances: instance A reaches a high storage
+// version through non-fame saves, instance B loads and publishes
+// a seq anchored to that version, and A's next fame write must
+// publish above it, not restart from a low in-memory counter.
+func TestFameSeqAcrossInstances(t *testing.T) {
+	fake := &fakeStorage{}
+	a, err := newWithStorage(fake)
+	if err != nil {
+		t.Fatalf("newWithStorage A: %v", err)
+	}
+	for range 5 {
+		if rec := doRequest(t, a, http.MethodPut, "/api/date",
+			`{"date":"7/29"}`); rec.Code != http.StatusOK {
+			t.Fatalf("PUT /api/date: expected 200, got %d", rec.Code)
+		}
+	}
+	b, err := newWithStorage(fake)
+	if err != nil {
+		t.Fatalf("newWithStorage B: %v", err)
+	}
+	seen := fameSeqOf(t, doRequest(t, b, http.MethodGet, "/api/fame", ""))
+	if seen == 0 {
+		t.Fatalf("seq published by B = 0; want anchored to storage version")
+	}
+	rec := doRequest(t, a, http.MethodPut, "/api/fame", `{"total":5000}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT /api/fame on A: expected 200, got %d", rec.Code)
+	}
+	if seq := fameSeqOf(t, rec); seq <= seen {
+		t.Errorf("fame write seq from A = %d; want > %d seen from B", seq, seen)
+	}
+}
+
+// TestFameSeqSaveFailureDoesNotPublishUnpersisted: increments
+// from failed saves must not leak into a later GET, and a
+// restart after such failures must not undercut the seq the
+// screen already saw.
+func TestFameSeqSaveFailureDoesNotPublishUnpersisted(t *testing.T) {
+	fake := &fakeStorage{}
+	s, err := newWithStorage(fake)
+	if err != nil {
+		t.Fatalf("newWithStorage: %v", err)
+	}
+	rec := doRequest(t, s, http.MethodPut, "/api/fame", `{"total":5000}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT /api/fame: expected 200, got %d", rec.Code)
+	}
+	persisted := fameSeqOf(t, rec)
+
+	fake.failSave = true
+	for range 2 {
+		if rec := doRequest(t, s, http.MethodPut, "/api/fame",
+			`{"total":6000}`); rec.Code != http.StatusInternalServerError {
+			t.Fatalf("PUT /api/fame with failing storage: "+
+				"expected 500, got %d", rec.Code)
+		}
+	}
+	fake.failSave = false
+	seen := fameSeqOf(t, doRequest(t, s, http.MethodGet, "/api/fame", ""))
+	if seen != persisted {
+		t.Errorf("seq after failed saves = %d; want persisted %d",
+			seen, persisted)
+	}
+
+	// Restart over the same storage: seq must not reset below
+	// what the screen saw, and the next write must advance past it.
+	s2, err := newWithStorage(fake)
+	if err != nil {
+		t.Fatalf("newWithStorage (restart): %v", err)
+	}
+	if seq := fameSeqOf(t, doRequest(t, s2, http.MethodGet,
+		"/api/fame", "")); seq < seen {
+		t.Errorf("seq after restart = %d; want >= %d", seq, seen)
+	}
+	rec = doRequest(t, s2, http.MethodPut, "/api/fame", `{"total":6000}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT /api/fame after restart: expected 200, got %d",
+			rec.Code)
+	}
+	if seq := fameSeqOf(t, rec); seq <= seen {
+		t.Errorf("write seq after restart = %d; want > %d", seq, seen)
 	}
 }

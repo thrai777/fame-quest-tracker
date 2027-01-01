@@ -47,6 +47,16 @@ type state struct {
 	// version after an idempotent creation has been recorded
 	// requires restoring a pre-ledger state first.
 	CreationRecords []creationRecord `json:"creationRecords,omitempty"`
+	// FameSeq orders fame snapshots for the web UI (see
+	// Server.fameSeq). This version only reads and preserves it:
+	// it never writes the field into a document that did not
+	// already carry it, so rolling back to a version from before
+	// the field existed stays possible (such versions reject
+	// unknown fields). A later version starts writing it once
+	// this compat-read version is the rollback target. Until
+	// then the storage version, which is already persisted and
+	// monotonic, anchors the order (see newWithStorage).
+	FameSeq int64 `json:"fameSeq,omitempty"`
 }
 
 // creationRecord is one ledger entry: the quest id derived from
@@ -121,6 +131,9 @@ type stateWire struct {
 	// Optional: documents written before the ledger existed have
 	// no creationRecords field.
 	CreationRecords []creationRecord `json:"creationRecords"`
+	// Optional: documents written before the fame snapshot order
+	// was persisted have no fameSeq field.
+	FameSeq *int64 `json:"fameSeq"`
 }
 
 // decodeState parses and validates a stored state document.
@@ -170,6 +183,9 @@ func decodeState(data []byte) (state, error) {
 	}
 	if wire.Generation != nil {
 		st.Generation = *wire.Generation
+	}
+	if wire.FameSeq != nil {
+		st.FameSeq = *wire.FameSeq
 	}
 	if err := st.validate(); err != nil {
 		return state{}, err
@@ -271,6 +287,9 @@ func (st *state) validate() error {
 	}
 	if st.FameTotal > maxFameTotal {
 		return fmt.Errorf("fameTotal が上限を超えています: %d", st.FameTotal)
+	}
+	if st.FameSeq < 0 {
+		return fmt.Errorf("fameSeq が不正です: %d", st.FameSeq)
 	}
 	if st.CurrentDate != "" {
 		if d, ok := domain.ParseGameDate(st.CurrentDate); ok {
