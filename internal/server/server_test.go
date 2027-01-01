@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -1168,5 +1170,41 @@ func TestFameSeqOrdering(t *testing.T) {
 	rec = patchQuest(t, s, target.ID, `{"status":"in_progress"}`)
 	if seq := rec.Header().Get(fameSeqHeader); seq != "3" {
 		t.Errorf("seq after un-complete = %q; want 3", seq)
+	}
+}
+
+// TestFameSeqSurvivesRestart: the snapshot order is persisted, so
+// a server restart never resets X-Fame-Seq below what an
+// already-open screen has seen (which would make the UI discard
+// every later fame update as out of order).
+func TestFameSeqSurvivesRestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "quests.json")
+	s, err := NewWithDataFile(path)
+	if err != nil {
+		t.Fatalf("NewWithDataFile: %v", err)
+	}
+	target := domain.SeedQuests()[0]
+	patchQuest(t, s, target.ID, `{"status":"completed"}`)
+	rec := doRequest(t, s, http.MethodPut, "/api/fame", `{"total":5000}`)
+	before, err := strconv.ParseInt(rec.Header().Get(fameSeqHeader), 10, 64)
+	if err != nil || before == 0 {
+		t.Fatalf("seq before restart = %q (err %v); want a positive number",
+			rec.Header().Get(fameSeqHeader), err)
+	}
+
+	// Restart: a fresh server over the same data file.
+	s2, err := NewWithDataFile(path)
+	if err != nil {
+		t.Fatalf("NewWithDataFile (restart): %v", err)
+	}
+	rec = doRequest(t, s2, http.MethodGet, "/api/fame", "")
+	if seq := rec.Header().Get(fameSeqHeader); seq != strconv.FormatInt(before, 10) {
+		t.Errorf("seq after restart = %q; want %d (not reset)", seq, before)
+	}
+	rec = patchQuest(t, s2, target.ID, `{"status":"in_progress"}`)
+	after, err := strconv.ParseInt(rec.Header().Get(fameSeqHeader), 10, 64)
+	if err != nil || after <= before {
+		t.Errorf("seq after post-restart write = %q (err %v); want > %d",
+			rec.Header().Get(fameSeqHeader), err, before)
 	}
 }

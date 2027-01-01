@@ -352,10 +352,9 @@ func TestFameAutoAddPersistence(t *testing.T) {
 	}
 }
 
-// TestFameSeqCompatRead: a state document carrying fameSeq (as a
-// later version writes it) must decode, and a server loaded from
-// a document without the field must not start writing it, so
-// rollback to a pre-field version stays possible.
+// TestFameSeqCompatRead: a state document carrying fameSeq must
+// decode (the compat-read release is the rollback target), and
+// saves now write the current seq into the document.
 func TestFameSeqCompatRead(t *testing.T) {
 	st, err := decodeState([]byte(
 		`{"version":2,"fameTotal":5000,"currentDate":"7/29",` +
@@ -371,7 +370,7 @@ func TestFameSeqCompatRead(t *testing.T) {
 		t.Error("decodeState with negative fameSeq: expected error")
 	}
 
-	// Without the field on load, saves must not introduce it.
+	// Saves write the current seq, even without the field on load.
 	fake := &fakeStorage{}
 	s, err := newWithStorage(fake)
 	if err != nil {
@@ -385,11 +384,11 @@ func TestFameSeqCompatRead(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal saved state: %v", err)
 	}
-	if strings.Contains(string(data), "fameSeq") {
-		t.Errorf("saved state introduced fameSeq: %s", data)
+	if !strings.Contains(string(data), `"fameSeq":1`) {
+		t.Errorf("saved state does not carry fameSeq: %s", data)
 	}
 
-	// With the field on load, it is preserved (and kept current).
+	// With the field on load, the order continues from it.
 	fake2 := &fakeStorage{st: seedState(), loaded: true}
 	fake2.st.FameSeq = 42
 	s2, err := newWithStorage(fake2)
@@ -400,7 +399,7 @@ func TestFameSeqCompatRead(t *testing.T) {
 		`{"total":5000}`); rec.Code != http.StatusOK {
 		t.Fatalf("PUT /api/fame: expected 200, got %d", rec.Code)
 	}
-	if got := fake2.saves[len(fake2.saves)-1].FameSeq; got != 42 {
-		t.Errorf("preserved FameSeq = %d; want 42", got)
+	if got := fake2.saves[len(fake2.saves)-1].FameSeq; got != 43 {
+		t.Errorf("continued FameSeq = %d; want 43", got)
 	}
 }
