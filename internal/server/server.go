@@ -35,13 +35,25 @@ type Server struct {
 	// fameSeq orders fame snapshots for the web UI: it advances
 	// on every fame write (automatic delta or manual PUT), so a
 	// response that arrives out of order cannot move the display
-	// back to an older total. In-memory only; a restart resets
-	// it, which is fine because clients reload with the server.
-	fameSeq      int64
-	currentDate  string // in-game date "month/day", empty when unset
-	generation   int64
-	store        storage // nil means in-memory only
-	storeVersion int64   // version of the state as loaded from store
+	// back to an older total. It is anchored to persisted,
+	// monotonic values — the storage version and, when present,
+	// state.FameSeq — so a restart or another instance never
+	// publishes a seq below what an already-open screen has
+	// seen. A seq is only published after the save that backs
+	// it succeeded; an increment from a failed save is discarded
+	// on resync (see adoptLoadedLocked). It is distinct from
+	// generation, which only identifies a whole state
+	// replacement (restore / old-version import).
+	fameSeq int64
+	// persistedFameSeq is state.FameSeq as loaded from storage.
+	// This version preserves it when writing but never starts
+	// writing it into a document that did not carry it, keeping
+	// rollback to a pre-field version possible (see persist.go).
+	persistedFameSeq int64
+	currentDate      string // in-game date "month/day", empty when unset
+	generation       int64
+	store            storage // nil means in-memory only
+	storeVersion     int64   // version of the state as loaded from store
 	// needsResync is set when a save failed and reloading from
 	// storage failed too: memory may hold a change that was
 	// reported as failed (or miss one whose commit actually
@@ -74,13 +86,15 @@ func newWithStorage(store storage) (*Server, error) {
 		return nil, err
 	}
 	return &Server{
-		quests:          st.Quests,
-		creationRecords: st.CreationRecords,
-		fameTotal:       st.FameTotal,
-		currentDate:     st.CurrentDate,
-		generation:      st.Generation,
-		store:           store,
-		storeVersion:    version,
+		quests:           st.Quests,
+		creationRecords:  st.CreationRecords,
+		fameTotal:        st.FameTotal,
+		fameSeq:          max(st.FameSeq, version),
+		persistedFameSeq: st.FameSeq,
+		currentDate:      st.CurrentDate,
+		generation:       st.Generation,
+		store:            store,
+		storeVersion:     version,
 	}, nil
 }
 
@@ -89,6 +103,7 @@ func (s *Server) currentState() state {
 	return state{
 		Version:         stateVersion,
 		FameTotal:       s.fameTotal,
+		FameSeq:         s.persistedFameSeq,
 		CurrentDate:     s.currentDate,
 		Generation:      s.generation,
 		Quests:          s.quests,
@@ -157,6 +172,19 @@ func (s *Server) saveLocked() error {
 	version, err := s.store.save(s.currentState(), s.storeVersion)
 	if err == nil {
 		s.storeVersion = version
+		// Keep the snapshot order at or above the storage
+		// version after every save, not just at load: another
+		// instance may have loaded (and published) a seq based
+		// on a version this instance reached through non-fame
+		// saves, and a later fame write here must not publish
+		// below it.
+		s.fameSeq = max(s.fameSeq, version)
+		if s.persistedFameSeq != 0 {
+			// The document already carries the field, so
+			// keeping it current adds no new incompatibility
+			// and keeps the anchor at the last published seq.
+			s.persistedFameSeq = s.fameSeq
+		}
 		return nil
 	}
 	if st, version, lerr := s.store.load(); lerr == nil {
@@ -172,6 +200,16 @@ func (s *Server) saveLocked() error {
 // just loaded from storage. Callers must hold s.mu.
 func (s *Server) adoptLoadedLocked(st state, version int64) {
 	s.quests, s.fameTotal = st.Quests, st.FameTotal
+	// Reset the snapshot order to the persisted anchor instead
+	// of keeping the in-memory value: an increment from a save
+	// that just failed was never published (the response was an
+	// error), and keeping it would publish an unpersisted seq
+	// via a later GET, which a restart would then undercut.
+	// Seqs published earlier are covered by the anchor: each
+	// was at most the storage version (or persisted fameSeq)
+	// of the save that backed it, and both only move forward.
+	s.fameSeq = max(st.FameSeq, version)
+	s.persistedFameSeq = st.FameSeq
 	s.creationRecords = st.CreationRecords
 	s.currentDate, s.generation = st.CurrentDate, st.Generation
 	s.storeVersion = version
