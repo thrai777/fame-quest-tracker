@@ -1,6 +1,6 @@
 # web
 
-React + TypeScript + Vite のフロントエンドです。
+React + TypeScript + Vite のフロントエンドです。全体のセットアップはリポジトリ直下の [README](../README.md)、API・応答ヘッダーの仕様は [docs/api.md](../docs/api.md) を参照してください。
 
 ## 開発
 
@@ -9,5 +9,16 @@ React + TypeScript + Vite のフロントエンドです。
 ```bash
 npm install
 npm run dev   # http://localhost:5173 （/api と /health は Vite の proxy で API へ転送）
-npm run build # 型チェック + 本番ビルド
+npm run build # 型チェック + 本番ビルド（成果物は Docker ビルド時に Go バイナリへ同梱される）
 ```
+
+## フロント固有のコマンド
+
+```bash
+npm run lint         # oxlint
+npm run format:check # Prettier (singleQuote / no semicolons)
+npm test             # Vitest（純粋ロジックの境界値）
+npm run test:e2e     # Playwright（初回のみ: npx playwright install chromium）
+```
+
+テストの対象範囲やCIとの対応は [docs/operations.md](../docs/operations.md#テスト) を参照してください。
