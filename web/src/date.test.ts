@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import {
+  combineGameDateInput,
   DEADLINE_WARN_DAYS,
   daysUntil,
   deadlineLabel,
   deadlineLevel,
+  isGameDateInputRepresentable,
   parseGameDate,
+  splitGameDateInput,
 } from './date'
 
 describe('parseGameDate', () => {
@@ -80,5 +83,60 @@ describe('deadlineLabel', () => {
     expect(deadlineLabel(0)).toBe('今日が期日')
     expect(deadlineLabel(1)).toBe('あと1日')
     expect(deadlineLabel(32)).toBe('あと32日')
+  })
+})
+
+describe('splitGameDateInput / combineGameDateInput', () => {
+  it('"月/日"を月・日に分け、結合で元に戻る', () => {
+    expect(splitGameDateInput('7/29')).toEqual({ month: '7', day: '29' })
+    expect(splitGameDateInput('12/1')).toEqual({ month: '12', day: '1' })
+    expect(combineGameDateInput('7', '29')).toBe('7/29')
+    expect(combineGameDateInput('12', '1')).toBe('12/1')
+  })
+
+  it('両方空欄は空文字（期日なし・クリア）になる', () => {
+    expect(splitGameDateInput('')).toEqual({ month: '', day: '' })
+    expect(combineGameDateInput('', '')).toBe('')
+  })
+
+  it('片方だけの入力は不正な形式になり検証で弾かれる', () => {
+    expect(combineGameDateInput('9', '')).toBe('9/')
+    expect(combineGameDateInput('', '5')).toBe('/5')
+    expect(parseGameDate(combineGameDateInput('9', ''))).toBeNull()
+    expect(parseGameDate(combineGameDateInput('', '5'))).toBeNull()
+  })
+
+  it('範囲外の月・日は結合しても検証で弾かれる', () => {
+    expect(parseGameDate(combineGameDateInput('13', '1'))).toBeNull()
+    expect(parseGameDate(combineGameDateInput('1', '31'))).toBeNull()
+    expect(parseGameDate(combineGameDateInput('0', '1'))).toBeNull()
+  })
+
+  it('先行ゼロは落として保存形式にそろえる', () => {
+    expect(combineGameDateInput('09', '01')).toBe('9/1')
+    expect(combineGameDateInput('00', '05')).toBe('0/5')
+  })
+
+  it('旧データの自由形式は月の欄に入り、不正として扱われる', () => {
+    expect(splitGameDateInput('未定')).toEqual({ month: '未定', day: '' })
+    expect(splitGameDateInput('7/29/1')).toEqual({ month: '7', day: '29/1' })
+    expect(parseGameDate('未定')).toBeNull()
+  })
+
+  it('数値入力欄で表示できる値かどうかを判定する', () => {
+    // 空欄・通常値・入力途中（片方空欄・範囲外）は表示できる
+    expect(isGameDateInputRepresentable('')).toBe(true)
+    expect(isGameDateInputRepresentable('9/1')).toBe(true)
+    expect(isGameDateInputRepresentable('9/')).toBe(true)
+    expect(isGameDateInputRepresentable('/5')).toBe(true)
+    expect(isGameDateInputRepresentable('13/31')).toBe(true)
+    // 符号だけの入力途中（badInputの代替値）も表示扱いにする
+    expect(isGameDateInputRepresentable('-/')).toBe(true)
+    expect(isGameDateInputRepresentable('-1/5')).toBe(true)
+    // 旧データの自由形式は表示できない（クリア操作が要る）
+    expect(isGameDateInputRepresentable('未定')).toBe(false)
+    expect(isGameDateInputRepresentable('7/29/1')).toBe(false)
+    expect(isGameDateInputRepresentable('7.5/1')).toBe(false)
+    expect(isGameDateInputRepresentable(' 7/29')).toBe(false)
   })
 })
