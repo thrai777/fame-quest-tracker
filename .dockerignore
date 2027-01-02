@@ -5,3 +5,4 @@ web/node_modules
 web/dist
 internal/server/dist/assets
 *.md
+api/node_modules
