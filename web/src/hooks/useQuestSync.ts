@@ -519,6 +519,20 @@ export function useQuestSync() {
     setFameTotal(Number(value) || 0)
   }
 
+  // ログアウト成功後に同期を止める。保存待ちタイマー（600ms）は
+  // dirtyを下ろすことでeffectのcleanupに破棄させ、チェーンに
+  // 積まれた未送信の保存はepochを進めて送らせない。送信中の
+  // リクエストがCookie削除後に401を受けてもログインへ遷移
+  // しないよう、api側の抑止（logout）と合わせて使う。
+  // 失敗時に呼ぶと保存待ちや初期取得を壊すため、成功後だけ呼ぶ
+  const stopSync = () => {
+    fameSaveEpochRef.current += 1
+    dateSaveEpochRef.current += 1
+    stateEpochRef.current += 1
+    setFameDirty(false)
+    setDateDirty(false)
+  }
+
   // 現在日付の手動入力。保存失敗の表示は次の編集で消す。
   const handleDateInputChange = (value: string) => {
     setDateSaveError(null)
@@ -556,5 +570,6 @@ export function useQuestSync() {
     handleDeleteConfirm,
     handleFameInputChange,
     handleDateInputChange,
+    stopSync,
   }
 }

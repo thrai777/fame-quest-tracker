@@ -34,6 +34,12 @@ func TestAuthMiddleware(t *testing.T) {
 	if rec.Code != http.StatusUnauthorized {
 		t.Errorf("unauthenticated API: expected 401, got %d", rec.Code)
 	}
+	// エクスポートもAPI扱いで401（フロントがfetchで受けてログインへ誘導する）
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/export", nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Errorf("unauthenticated export: expected 401, got %d", rec.Code)
+	}
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
 	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/auth/login" {
@@ -206,8 +212,25 @@ func TestLogoutRequiresSameOriginPost(t *testing.T) {
 	req.Header.Set("Sec-Fetch-Site", "same-origin")
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusFound {
-		t.Errorf("same-origin POST logout: expected 302, got %d", rec.Code)
+	// 204でリダイレクトしないこと。302だとfetchがログイン〜Google認可
+	// まで追跡して即再ログインしてしまう（Issue #68の回帰防止）
+	if rec.Code != http.StatusNoContent {
+		t.Errorf("same-origin POST logout: expected 204, got %d", rec.Code)
+	}
+	if loc := rec.Header().Get("Location"); loc != "" {
+		t.Errorf("logout must not redirect, got Location %q", loc)
+	}
+	var cleared *http.Cookie
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == sessionCookieName {
+			cleared = c
+		}
+	}
+	if cleared == nil {
+		t.Fatal("logout: session cookie deletion missing")
+	}
+	if cleared.Value != "" || cleared.MaxAge >= 0 || cleared.Path != "/" || !cleared.HttpOnly {
+		t.Errorf("logout: unexpected cookie deletion attrs: %+v", cleared)
 	}
 }
 

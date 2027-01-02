@@ -191,7 +191,11 @@ func (a *GoogleAuth) handleLogout(w http.ResponseWriter, r *http.Request) {
 		Secure:   isHTTPS(r),
 		SameSite: http.SameSiteLaxMode,
 	})
-	http.Redirect(w, r, "/auth/login", http.StatusFound)
+	// リダイレクトしない。フロントは fetch で呼ぶため、302 を返すと
+	// fetch が /auth/login → Google 認可 → コールバックまで追跡し、
+	// Google 側のセッションが生きていると即再ログインしてしまう。
+	// 遷移（ログアウト完了表示）はフロント側で制御する。
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (a *GoogleAuth) fetchEmail(ctx context.Context, accessToken string) (string, error) {

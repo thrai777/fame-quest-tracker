@@ -67,10 +67,21 @@ function mutationHeaders(): Record<string, string> {
   return headers
 }
 
+// ログアウト開始後は401でログインへ遷移しない。保存待ちや
+// 送信中のリクエストがCookie削除後に401を受けても、自動で
+// /auth/login へ行って即再ログインしないため（Issue #68）
+let loginRedirectSuppressed = false
+// 抑止中に受けた401の記録。ログアウトが失敗したら、この401に
+// 対するログイン遷移を後から行って認証を復旧させる
+let suppressedUnauthorized = false
+
 export function redirectToLoginIfUnauthorized(res: Response): void {
-  if (res.status === 401) {
-    window.location.href = '/auth/login'
+  if (res.status !== 401) return
+  if (loginRedirectSuppressed) {
+    suppressedUnauthorized = true
+    return
   }
+  window.location.href = '/auth/login'
 }
 
 // クエスト変更の結果。名声合計はサーバーが状態遷移から自動で
@@ -325,5 +336,87 @@ export async function updateCurrentDate(date: string): Promise<void> {
   }
   if (!res.ok) {
     throw new Error(`ゲーム内日付の保存に失敗しました (HTTP ${res.status})`)
+  }
+}
+
+// エクスポートは素のリンク遷移にしない。セッション切れ時に
+// ミドルウェアの401 JSONが生表示されてしまうため、他のAPIと
+// 同じくfetchで受け、401ならログインへ遷移する。成功時は
+// Blobをダウンロードさせる。戻り値はダウンロードを開始したら
+// true、401でログインへ遷移したら false。
+export async function downloadExport(): Promise<boolean> {
+  const res = await fetch('/api/export')
+  if (res.status === 401) {
+    redirectToLoginIfUnauthorized(res)
+    return false
+  }
+  // 世代（X-State-Generation）はここでは更新しない。画面の
+  // データは古いままなので、更新すると古い画面からの変更が
+  // 本来409になるはずの世代を名乗って通ってしまう
+  if (!res.ok) {
+    const data = (await res
+      .json()
+      .catch(() => null)) as Partial<ApiError> | null
+    throw new Error(
+      data?.error ?? `エクスポートに失敗しました (HTTP ${res.status})`,
+    )
+  }
+  const blob = await res.blob()
+  const url = URL.createObjectURL(blob)
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.download = exportFilename(res.headers.get('Content-Disposition'))
+  document.body.appendChild(anchor)
+  anchor.click()
+  anchor.remove()
+  // クリック直後の破棄でダウンロードが取り消されるブラウザが
+  // あるため、少し遅らせて解放する
+  setTimeout(() => URL.revokeObjectURL(url), 0)
+  return true
+}
+
+// Content-Disposition からダウンロード名を取り出す。読めない
+// 場合はサーバーの既定名にフォールバックする。パス区切り等は
+// ファイル名として使えないため取り除く。
+export function exportFilename(contentDisposition: string | null): string {
+  const fallback = 'fame-quest-tracker.json'
+  if (!contentDisposition) return fallback
+  const encoded = /filename\*=UTF-8''([^;]+)/i.exec(contentDisposition)
+  const plain = /filename="?([^";]+)"?/i.exec(contentDisposition)
+  let name: string | null = null
+  if (encoded) {
+    try {
+      name = decodeURIComponent(encoded[1])
+    } catch {
+      name = null
+    }
+  }
+  name ??= plain?.[1] ?? null
+  if (!name) return fallback
+  const sanitized = name.replace(/[\\/]/g, '').trim()
+  return sanitized === '' ? fallback : sanitized
+}
+
+// ログアウト。サーバーは204を返しリダイレクトしない（302だと
+// fetchがログイン〜Google認可まで追跡して即再ログインする）。
+// ログアウト後の表示は呼び出し側で制御する。
+export async function logout(): Promise<void> {
+  // 送信中の他リクエストがCookie削除後に401を受けても自動で
+  // ログインへ遷移しないよう、先に抑止する。失敗したら戻す
+  loginRedirectSuppressed = true
+  suppressedUnauthorized = false
+  try {
+    const res = await fetch('/auth/logout', { method: 'POST' })
+    if (!res.ok) {
+      throw new Error(`ログアウトに失敗しました (HTTP ${res.status})`)
+    }
+    suppressedUnauthorized = false
+  } catch (e) {
+    loginRedirectSuppressed = false
+    if (suppressedUnauthorized) {
+      suppressedUnauthorized = false
+      window.location.href = '/auth/login'
+    }
+    throw e
   }
 }
