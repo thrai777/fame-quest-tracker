@@ -22,6 +22,48 @@ export function parseGameDate(s: string): GameDate | null {
   return { month, day }
 }
 
+// 月・日を分けた数値入力UI（GameDateInput）用に、保存形式
+// "月/日" 文字列と月・日の入力欄の値を相互変換する。
+// スマホの数字キーボードで「/」を打たずに入力できるようにする
+// ためのもので、検証（parseGameDate）と保存形式は変えない。
+
+export interface GameDateInputParts {
+  month: string
+  day: string
+}
+
+// "月/日" を月・日の入力欄の値に分ける。"/" を含まない旧データ
+// （「未定」など）や空文字は月の欄にそのまま入れ、不正な値として
+// 警告表示の対象になる（数値入力欄では空欄に見える）。
+// "7/29/1" のような値は最初の "/" で分け、日の欄が不正になる。
+export function splitGameDateInput(value: string): GameDateInputParts {
+  const slash = value.indexOf('/')
+  if (slash === -1) return { month: value, day: '' }
+  return { month: value.slice(0, slash), day: value.slice(slash + 1) }
+}
+
+// 月・日の入力欄の値を保存形式 "月/日" に結合する。両方空欄なら
+// 空文字（期日なし・クリア）。片方だけ空欄なら "9/" や "/5" の
+// ような不正な形式になり、parseGameDate で弾かれる。
+// 先行ゼロは落として "09/01" を "9/1" にそろえる。
+export function combineGameDateInput(month: string, day: string): string {
+  if (month === '' && day === '') return ''
+  return `${stripLeadingZeros(month)}/${stripLeadingZeros(day)}`
+}
+
+// 月・日の数値入力欄でそのまま表示・編集できる値かどうか。
+// 空文字と "数字/数字"（片方空欄・範囲外・符号だけの入力途中を
+// 含む）は表示できるが、旧データの自由形式（「未定」「7/29/1」
+// など）は数値入力欄では空欄に見えてしまうため、別途クリア
+// 操作が要る。
+export function isGameDateInputRepresentable(value: string): boolean {
+  return value === '' || /^-?\d*\/-?\d*$/.test(value)
+}
+
+function stripLeadingZeros(s: string): string {
+  return /^\d+$/.test(s) ? String(Number(s)) : s
+}
+
 function ordinal(d: GameDate): number {
   return (d.month - 1) * DAYS_PER_MONTH + d.day
 }

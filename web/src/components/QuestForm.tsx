@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import {
   ConflictError,
   createQuest,
@@ -7,6 +7,7 @@ import {
 } from '../api'
 import { parseGameDate } from '../date'
 import type { Quest } from '../types'
+import { GameDateInput } from './GameDateInput'
 
 interface QuestFormProps {
   // initial があれば編集モード（既存クエストの値で初期化し、
@@ -21,6 +22,10 @@ interface QuestFormProps {
   // 編集保存の開始・終了を親に知らせ、同じクエストの個数・
   // 状態変更と直列化する
   onEditSubmittingChange?: (id: string, submitting: boolean) => void
+  // ルート・納品物の入力候補（既存クエストの登録値）。datalistで
+  // サジェストするだけで、自由入力も従来どおり可能
+  routeSuggestions?: string[]
+  deliveryItemSuggestions?: string[]
 }
 
 // クエスト追加・編集フォーム。名前だけ必須で、納品はチェックした
@@ -35,7 +40,14 @@ export function QuestForm({
   onConflict,
   disabled = false,
   onEditSubmittingChange,
+  routeSuggestions = [],
+  deliveryItemSuggestions = [],
 }: QuestFormProps) {
+  // 追加フォームと編集フォームが同時に表示されてもdatalistの
+  // idが衝突しないよう、インスタンスごとに一意にする
+  const formId = useId().replace(/[^a-zA-Z0-9]/g, '')
+  const routeListId = `route-suggestions-${formId}`
+  const deliveryItemListId = `delivery-item-suggestions-${formId}`
   const editing = initial !== undefined
   const [name, setName] = useState(initial?.name ?? '')
   const [points, setPoints] = useState(initial ? String(initial.points) : '')
@@ -244,20 +256,23 @@ export function QuestForm({
               type="text"
               value={route}
               placeholder="カイ編"
+              list={routeListId}
               onChange={(e) => setRoute(e.target.value)}
             />
+            <datalist id={routeListId}>
+              {routeSuggestions.map((suggestion) => (
+                <option key={suggestion} value={suggestion} />
+              ))}
+            </datalist>
           </label>
-          <label>
-            期日
-            <input
-              type="text"
-              inputMode="numeric"
-              value={deadline}
-              placeholder="9/1"
-              aria-invalid={deadlineInvalid}
-              onChange={(e) => setDeadline(e.target.value)}
-            />
-          </label>
+          <GameDateInput
+            label="期日"
+            value={deadline}
+            invalid={deadlineInvalid}
+            monthPlaceholder="9"
+            dayPlaceholder="1"
+            onChange={setDeadline}
+          />
           <label>
             メモ
             <input
@@ -282,8 +297,14 @@ export function QuestForm({
                   type="text"
                   value={deliveryItem}
                   placeholder="野菜"
+                  list={deliveryItemListId}
                   onChange={(e) => setDeliveryItem(e.target.value)}
                 />
+                <datalist id={deliveryItemListId}>
+                  {deliveryItemSuggestions.map((suggestion) => (
+                    <option key={suggestion} value={suggestion} />
+                  ))}
+                </datalist>
               </label>
               <label>
                 必要数
@@ -299,7 +320,9 @@ export function QuestForm({
           )}
         </div>
         {deadlineInvalid && (
-          <p className="date-hint">期日は「月/日」の形式で入力してください</p>
+          <p className="date-hint">
+            期日は月（1〜12）と日（1〜30）を両方入力してください
+          </p>
         )}
         {formError && <p className="error">{formError}</p>}
         <div className="quest-form-actions">

@@ -156,7 +156,47 @@ header h1 {
 }
 
 .date-input input {
-  width: 80px;
+  width: 56px;
+}
+
+/* 月・日を分けたゲーム内日付の入力欄（ヘッダーとクエストフォーム共通） */
+.game-date-input {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-dim);
+}
+
+/* 旧データの自由形式の日付を表示してクリアできるようにする */
+.game-date-legacy {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--warn);
+}
+
+.game-date-clear {
+  padding: 2px 10px;
+  font-size: 0.85rem;
+}
+
+.quest-form-fields .game-date-input input[type='number'] {
+  width: 56px;
+  text-align: center;
+}
+
+/* 小さい欄では数値入力の上下ボタンが邪魔になるため隠す
+   （入力自体は数字キーボード・キーボードでできる） */
+.game-date-input input[type='number'] {
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+
+.game-date-input input[type='number']::-webkit-outer-spin-button,
+.game-date-input input[type='number']::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
 }
 
 .date-hint {

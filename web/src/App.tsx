@@ -2,11 +2,13 @@ import { useState } from 'react'
 import './App.css'
 import { downloadExport, logout } from './api'
 import { DeleteDialog } from './components/DeleteDialog'
+import { GameDateInput } from './components/GameDateInput'
 import { QuestCard } from './components/QuestCard'
 import { QuestForm } from './components/QuestForm'
 import { daysUntil, parseGameDate } from './date'
 import { fameProgress, pointsToLevel } from './fame'
 import { useQuestSync } from './hooks/useQuestSync'
+import { collectQuestSuggestions } from './suggestions'
 import type { Quest } from './types'
 
 export default function App() {
@@ -106,6 +108,9 @@ export default function App() {
 
   const dateInvalid = currentDate !== '' && parseGameDate(currentDate) === null
 
+  // ルート・納品物の入力候補は既存クエストの登録値から作る
+  const suggestions = collectQuestSuggestions(quests)
+
   const fame = fameProgress(fameTotal)
   const toLevel8 = pointsToLevel(fameTotal, 8)
 
@@ -172,20 +177,21 @@ export default function App() {
           </div>
         </div>
         <div className="current-date">
-          <label className="date-input">
-            ゲーム内日付
-            <input
-              type="text"
-              inputMode="numeric"
-              placeholder="7/29"
+          <span className="date-input">
+            <GameDateInput
+              label="ゲーム内日付"
               value={currentDate}
               disabled={dateUnavailable || refreshing}
-              aria-invalid={dateInvalid}
-              onChange={(e) => handleDateInputChange(e.target.value)}
+              invalid={dateInvalid}
+              monthPlaceholder="7"
+              dayPlaceholder="29"
+              onChange={handleDateInputChange}
             />
-          </label>
+          </span>
           {dateInvalid && (
-            <span className="date-hint">「月/日」の形式で入力してください</span>
+            <span className="date-hint">
+              月（1〜12）と日（1〜30）を両方入力してください
+            </span>
           )}
           {dateSaveError && <span className="date-hint">{dateSaveError}</span>}
         </div>
@@ -221,6 +227,8 @@ export default function App() {
             onCreate={handleCreate}
             onConflict={handleConflict}
             disabled={refreshing}
+            routeSuggestions={suggestions.routes}
+            deliveryItemSuggestions={suggestions.deliveryItems}
           />
         )}
         {!loading && !error && (
@@ -258,6 +266,8 @@ export default function App() {
                     onConflict={handleConflict}
                     disabled={refreshing}
                     onEditSubmittingChange={handleEditSubmittingChange}
+                    routeSuggestions={suggestions.routes}
+                    deliveryItemSuggestions={suggestions.deliveryItems}
                   />
                 )}
               </QuestCard>
