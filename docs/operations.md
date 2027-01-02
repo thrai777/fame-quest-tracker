@@ -1,6 +1,6 @@
 # 運用（デプロイ・復元・切戻し）
 
-fame-quest-tracker のデプロイ、バックアップからの復元、切戻し（ロールバック）の手順と、開発・運用のルールをまとめます。構成と認証の前提は [architecture.md](architecture.md)、API の詳細は [api.md](api.md) を参照してください。
+fame-quest-tracker のデプロイ、バックアップからの復元、切戻し（ロールバック）の手順と、開発・運用のルールをまとめます。構成と認証の前提は [architecture.md](architecture.md)、API の詳細は [api/openapi.yaml](../api/openapi.yaml) を参照してください。
 
 接続先情報（接続文字列・ホスト名・公開URL・プロジェクト番号・リージョン名）はこのドキュメントにも書かない。接続先は GitHub Actions の variables 等、リポジトリ外で渡す。
 
@@ -61,7 +61,7 @@ npx playwright install chromium   # 初回のみ
 npm run test:e2e
 ```
 
-CI（`.github/workflows/ci.yml`）は go / web / docker / e2e の4ジョブで、変更内容に応じて同じ確認をローカルでも回す。
+CI（`.github/workflows/ci.yml`）は go / web / docker / e2e の4ジョブで、変更内容に応じて同じ確認をローカルでも回す。生成物の差分チェックも CI に入っており、go ジョブが sqlc 生成（`internal/server/db`）と OpenAPI の Go 型（`internal/api`、`mise run generate:api:go`）、web ジョブが OpenAPI の TypeScript 型（`web/src/api`、`mise run generate:api:ts`）を再生成して、コミット済み生成物とずれていると失敗する。
 
 ## 開発ルール
 

@@ -1,12 +1,13 @@
 # アーキテクチャ
 
-fame-quest-tracker の構成・認証主体・状態の持ち方・同時実行の保護をまとめます。API の詳細は [api.md](api.md)、デプロイ・復元・切戻しは [operations.md](operations.md)、主要な技術選定の理由は [adr/](adr/README.md) を参照してください。
+fame-quest-tracker の構成・認証主体・状態の持ち方・同時実行の保護をまとめます。API の詳細（エンドポイント・型・応答ヘッダー・競合時の仕様）は [api/openapi.yaml](../api/openapi.yaml)、デプロイ・復元・切戻しは [operations.md](operations.md)、主要な技術選定の理由は [adr/](adr/README.md) を参照してください。
 
 ## 全体構成
 
 - API は Go（`net/http`、標準ライブラリ中心）で、フロントエンド（React + TypeScript + Vite、`web/`）のビルド成果物は Docker ビルド時に Go バイナリへ同梱される（`go:embed`）ので、イメージ1つで完結する。
 - 本番は Cloud Run + Neon Postgres。認証は Google ログインで、許可するアカウントは1つだけの**単一ユーザー前提**（複数ユーザー対応は未実装）。
 - ローカル開発は認証なし・JSONファイル保存で動く。
+- API 型の正は `api/openapi.yaml`（OpenAPI）で、Go（`internal/api/`、oapi-codegen）と TypeScript（`web/src/api/`、openapi-typescript）の型はそこから生成してコミットする。再生成は `mise run generate:api`、生成物のずれは CI の go / web ジョブの差分チェックで検出する。認証系（`/auth/*`）と静的配信はブラウザ遷移用で JSON API ではないため OpenAPI の対象外。
 
 ## 認証（Googleログイン）
 
@@ -39,13 +40,13 @@ Google Cloud 側では OAuth クライアント（ウェブアプリケーショ
 
 ## 同時実行の保護
 
-保存と画面操作の競合は、次の仕組みの組み合わせで防ぐ（API 上の見え方は [api.md](api.md#競合時の仕様) を参照）。
+保存と画面操作の競合は、次の仕組みの組み合わせで防ぐ（API 上の見え方は [api/openapi.yaml](../api/openapi.yaml) の各エンドポイントと競合応答（409）の説明を参照）。
 
 - **楽観的ロック**: Postgres 保存はバージョン列で照合し、改訂切替中に新旧インスタンスが重なっても古い状態で上書きしない。競合した側は再読込して 409 を返す。競合自体を避けるため Cloud Run では最大インスタンス数1を推奨する。
 - **状態の世代チェック**: API応答の `X-State-Generation` を変更系リクエストで送り返すと、現在の世代と違う場合（全データの置き換え前に開いた画面からの操作）は 409 になる。
 - **作成の冪等キー**: `idempotencyKey` と作成台帳（`creationRecords`）で、結果不明の作成の再送が重複しない。
-- **編集の `base` 照合**: 編集開始時点の値と比べ、同じフィールドが先に更新されていたら 409 にする。
-- **名声の順序**: `X-Fame-Seq` で、応答が逆順に届いても名声合計の表示が古い値へ巻き戻らない。完了の再送・二重送信でも名声ptは二重加算されない（サーバーが状態遷移から差分を計算する）。
+- **編集の `base` 照合**: 編集開始時点の値と比べ、同じフィールドが先に更新されていたら 409 にする。Web UI は変更フィールドだけを `base` 付きで送る。
+- **名声の順序**: クエスト変更（編集PUT・PATCH・DELETE）と名声GET/PUTの応答に付く `X-Fame-Total` / `X-Fame-Delta` / `X-Fame-Seq` で、応答が逆順に届いても名声合計の表示が古い値へ巻き戻らない。完了の再送・二重送信でも名声ptは二重加算されない（サーバーが状態遷移から差分を計算する）。ヘッダー追加のみでクエスト本体のJSON形式は変えていないため、旧版の画面でも応答はそのまま読める。
 
 ## 名声ポイントの自動加算
 

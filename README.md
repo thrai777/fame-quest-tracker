@@ -56,10 +56,12 @@ npm run dev   # http://localhost:5173
 
 | ドキュメント | 内容 |
 |---|---|
-| [docs/api.md](docs/api.md) | API一覧、応答ヘッダー（`X-Fame-*` / `X-State-Generation`）、競合時の仕様 |
+| [api/openapi.yaml](api/openapi.yaml) | API定義（OpenAPI）。エンドポイント・型・応答ヘッダー（`X-Fame-*` / `X-State-Generation`）・競合時の仕様の正 |
 | [docs/architecture.md](docs/architecture.md) | 全体構成、認証（Googleログイン）、状態の保存、同時実行の保護 |
 | [docs/operations.md](docs/operations.md) | デプロイ（Cloud Run + Neon）、バックアップからの復元、切戻し、テスト、開発・依存更新ルール |
 | [docs/adr/](docs/adr/README.md) | 主要な技術選定の理由（状態のjsonb保存、フロント同梱、Googleログイン、自動デプロイの安全条件） |
+
+API の型の正は `api/openapi.yaml` で、Go（`internal/api/`）と TypeScript（`web/src/api/`）の型はそこから生成してコミットします。スキーマを変えたら `mise run generate:api` で両側を再生成してください（生成物がずれていないかは CI の go / web ジョブで差分チェックします）。
 
 接続先情報（接続文字列・ホスト名・公開URL・プロジェクト番号・リージョン名）は、公開リポジトリのためドキュメントにも書きません。
 

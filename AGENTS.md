@@ -1,6 +1,6 @@
 # AGENTS.md
 
-AIコーディングエージェント向けの作業前提。詳細は README（概要と最短の起動手順）と `docs/` — `docs/api.md`（API・応答ヘッダー・競合時の仕様）、`docs/architecture.md`（認証・状態保存・同時実行）、`docs/operations.md`（デプロイ・復元・切戻し・テスト）、`docs/adr/`（主要な技術選定の理由）— を参照すること（ここでは重複させない）。
+AIコーディングエージェント向けの作業前提。詳細は README（概要と最短の起動手順）、`api/openapi.yaml`（API定義の正。エンドポイント・型・応答ヘッダー・競合時の仕様）と `docs/` — `docs/architecture.md`（認証・状態保存・同時実行）、`docs/operations.md`（デプロイ・復元・切戻し・テスト）、`docs/adr/`（主要な技術選定の理由）— を参照すること（ここでは重複させない）。
 
 ## プロジェクト概要
 
@@ -28,6 +28,9 @@ npm test                    # Vitest（純粋ロジックの境界値）
 npm run build
 npm run test:e2e            # Playwright（初回のみ npx playwright install chromium）
 
+# API型の再生成（api/openapi.yaml が正。生成物はコミットし、CIで差分チェック）
+mise run generate:api       # Go（internal/api/）と TypeScript（web/src/api/）の両側
+
 # ローカル起動
 go run ./cmd/server         # API（既定はループバックのみ）
 cd web && npm run dev       # フロント開発サーバー
@@ -50,7 +53,7 @@ CI（`.github/workflows/ci.yml`）は go / web / docker / e2e の4ジョブ。�
 - **状態の保存**: Postgresでは `app_state` テーブルの jsonb 1行 + `state_history`（直近200件）。サーバーは状態をメモリに保持して書き戻す。スキーマはgooseマイグレーション（`internal/server/migrations/`）、クエリはsqlc生成（`sqlc.yaml`、再生成は `go tool sqlc generate`）。Neonはプール接続ではなく直接接続が前提（理由は `docs/operations.md`、jsonb状態モデルの理由は `docs/adr/0001-state-as-jsonb.md`）
 - **認証はfail-closed**: 認証系環境変数が1つでもあれば全部必須。公開構成（`FQT_DATABASE_URL` 設定時）で認証未設定なら起動を拒否する。ローカル（ファイル保存・認証なし）の既定待受はループバックのみ
 - 入力検証は厳格に（未知フィールド・欠落とnullと0の区別・上限値）。既存の検証水準を下げない
-- **API型の正は `api/openapi.yaml`**。Go型は `internal/api/`（oapi-codegen、設定 `api/oapi-codegen.yaml`、再生成 `go generate ./internal/api/`）、TypeScript型は `web/src/api/`（openapi-typescript、再生成は `api/` で `npm run generate:ts`）に生成してコミットする。編集PUTの3状態（欠落／ゼロ値／null）と `base` 照合は生成型で区別できないため手書き（`optional[T]`）のまま。生成型の必須フィールドの欠落・null区別は `hasRequiredFields` / `hasNullField` で担保する
+- **API型の正は `api/openapi.yaml`**。Go型は `internal/api/`（oapi-codegen、設定 `api/oapi-codegen.yaml`）、TypeScript型は `web/src/api/`（openapi-typescript、ツールは `api/` に分離）に生成してコミットする。再生成は `mise run generate:api`（片側だけなら `mise run generate:api:go` / `mise run generate:api:ts`）に一本化し、CI の go / web ジョブがそれぞれ生成差分をチェックする（sqlc と同じ方式）。編集PUTの3状態（欠落／ゼロ値／null）と `base` 照合は生成型で区別できないため手書き（`optional[T]`）のまま。生成型の必須フィールドの欠落・null区別は `hasRequiredFields` / `hasNullField` で担保する
 
 ## 禁止事項
 
