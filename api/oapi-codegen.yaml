@@ -1,6 +1,6 @@
 # oapi-codegen の生成設定（型のみ）。再生成はリポジトリルートで
-#   go tool oapi-codegen -config api/oapi-codegen.yaml api/openapi.yaml
-# （または go generate ./internal/api/）。生成物はコミットする。
+# `mise run generate:api`（Go 側のみなら `mise run generate:api:go`、
+# 実体は go generate ./internal/api/）。生成物はコミットする。
 # output は実行時のカレントディレクトリからの相対パス。
 package: api
 generate:

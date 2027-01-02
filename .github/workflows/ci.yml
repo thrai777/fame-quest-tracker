@@ -39,6 +39,15 @@ jobs:
             git status --porcelain -- internal/server/db
             exit 1
           fi
+      - name: OpenAPI Go types generate diff check
+        run: |
+          mise run generate:api:go
+          if [ -n "$(git status --porcelain -- internal/api)" ]; then
+            echo "OpenAPI generated Go types are out of date. Run 'mise run generate:api' and commit the result."
+            git diff -- internal/api
+            git status --porcelain -- internal/api
+            exit 1
+          fi
       - name: Format check
         run: test -z "$(gofmt -l .)"
       - name: Vet
@@ -56,6 +65,16 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
+      - name: OpenAPI TypeScript types generate diff check
+        working-directory: .
+        run: |
+          mise run generate:api:ts
+          if [ -n "$(git status --porcelain -- web/src/api)" ]; then
+            echo "OpenAPI generated TypeScript types are out of date. Run 'mise run generate:api' and commit the result."
+            git diff -- web/src/api
+            git status --porcelain -- web/src/api
+            exit 1
+          fi
       - name: Install
         run: npm ci
       - name: Lint

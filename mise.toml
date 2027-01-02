@@ -4,3 +4,19 @@
 go = "1.27.5"
 node = "26.15.1"
 golangci-lint = "2.16.0"
+
+# api/openapi.yaml が API 型の正。生成物（Go: internal/api/、
+# TypeScript: web/src/api/）はコミットし、CI で生成差分をチェックする。
+# ローカルと CI で同じ手順を使うため、生成はこのタスクに一本化する
+# （CI は go ジョブで generate:api:go、web ジョブで generate:api:ts）。
+[tasks."generate:api:go"]
+description = "api/openapi.yaml から Go 型（internal/api/）を生成"
+run = "go generate ./internal/api/"
+
+[tasks."generate:api:ts"]
+description = "api/openapi.yaml から TypeScript 型（web/src/api/）を生成"
+run = "npm --prefix api ci && npm --prefix api run generate:ts"
+
+[tasks."generate:api"]
+description = "api/openapi.yaml から Go / TypeScript 両側の型を生成"
+depends = ["generate:api:go", "generate:api:ts"]
