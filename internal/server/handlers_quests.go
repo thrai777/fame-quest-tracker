@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/thrai777/fame-quest-tracker/internal/api"
 	"github.com/thrai777/fame-quest-tracker/internal/domain"
 )
 
@@ -19,12 +20,13 @@ func (s *Server) handleListQuests(w http.ResponseWriter, r *http.Request) {
 	quests := cloneQuests(s.quests)
 	s.setGenerationHeader(w)
 	unlock()
-	writeJSON(w, http.StatusOK, quests)
+	writeJSON(w, http.StatusOK, questsToAPI(quests))
 }
 
-// createQuestRequest is the body of POST /api/quests. Pointer
-// fields distinguish a missing or null value from a present zero
-// value: name is required, the rest default to zero/empty. The id
+// The body of POST /api/quests is the generated api.QuestCreate:
+// name is required (a missing, null or empty name is rejected
+// below), the rest default to zero/empty, and an explicit null
+// for an optional field means the same as omitting it. The id
 // and status are assigned by the server (a fresh quest starts as
 // not_accepted), and a delivery starts at collected 0, so none of
 // them are accepted from the client. IdempotencyKey is optional:
@@ -32,18 +34,6 @@ func (s *Server) handleListQuests(w http.ResponseWriter, r *http.Request) {
 // idempotentQuestID) so retrying a creation whose result was
 // unknown returns the already-created quest instead of adding a
 // duplicate under a fresh id.
-type createQuestRequest struct {
-	Name           *string `json:"name"`
-	Points         *int    `json:"points"`
-	Route          *string `json:"route"`
-	Deadline       *string `json:"deadline"`
-	Note           *string `json:"note"`
-	IdempotencyKey *string `json:"idempotencyKey"`
-	Delivery       *struct {
-		Item     *string `json:"item"`
-		Required *int    `json:"required"`
-	} `json:"delivery"`
-}
 
 // maxIdempotencyKeyLength bounds the client-generated key (the
 // web UI sends a UUID). The character set matches quest ids.
@@ -116,17 +106,17 @@ func (s *Server) handleCreateQuest(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var req createQuestRequest
+	var req api.QuestCreate
 	if err := decodeStrictJSON(body, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "リクエストボディが不正です")
 		return
 	}
-	if req.Name == nil || *req.Name == "" {
+	if req.Name == "" {
 		writeError(w, http.StatusBadRequest, "name が必要です")
 		return
 	}
 	quest := domain.Quest{
-		Name:   *req.Name,
+		Name:   req.Name,
 		Status: domain.StatusNotAccepted,
 	}
 	if req.Points != nil {
@@ -151,14 +141,16 @@ func (s *Server) handleCreateQuest(w http.ResponseWriter, r *http.Request) {
 		quest.Deadline = d.String()
 	}
 	if req.Delivery != nil {
-		if req.Delivery.Item == nil || *req.Delivery.Item == "" ||
-			req.Delivery.Required == nil || *req.Delivery.Required < 1 {
+		// Item/Required are plain values in the generated type,
+		// so a missing or null field arrives as ""/0 and is
+		// rejected here just like an explicit empty value.
+		if req.Delivery.Item == "" || req.Delivery.Required < 1 {
 			writeError(w, http.StatusBadRequest, "delivery が不正です")
 			return
 		}
 		quest.Delivery = &domain.Delivery{
-			Item:     *req.Delivery.Item,
-			Required: *req.Delivery.Required,
+			Item:     req.Delivery.Item,
+			Required: req.Delivery.Required,
 		}
 	}
 	// Postgres jsonb cannot store NUL characters; reject them
@@ -206,7 +198,7 @@ func (s *Server) handleCreateQuest(w http.ResponseWriter, r *http.Request) {
 			}
 			for _, existing := range s.quests {
 				if existing.ID == quest.ID {
-					writeJSON(w, http.StatusOK, existing)
+					writeJSON(w, http.StatusOK, questToAPI(existing))
 					return
 				}
 			}
@@ -235,7 +227,7 @@ func (s *Server) handleCreateQuest(w http.ResponseWriter, r *http.Request) {
 				writeSaveError(w, err)
 				return
 			}
-			writeJSON(w, http.StatusOK, existing)
+			writeJSON(w, http.StatusOK, questToAPI(existing))
 			return
 		}
 	} else {
@@ -269,7 +261,7 @@ func (s *Server) handleCreateQuest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.setGenerationHeader(w)
-	writeJSON(w, http.StatusCreated, quest)
+	writeJSON(w, http.StatusCreated, questToAPI(quest))
 }
 
 // handleDeleteQuest removes a quest. Deleting an id that is
@@ -303,7 +295,7 @@ func (s *Server) handleDeleteQuest(w http.ResponseWriter, r *http.Request) {
 		}
 		s.setGenerationHeader(w)
 		s.setFameHeaders(w, applied)
-		writeJSON(w, http.StatusOK, deleted)
+		writeJSON(w, http.StatusOK, questToAPI(deleted))
 		return
 	}
 	s.setGenerationHeader(w)

@@ -172,6 +172,29 @@ func TestUpdateQuestCollectedOnNonDelivery(t *testing.T) {
 	}
 }
 
+// TestUpdateQuestNullField: an explicit null is rejected even
+// alongside a valid field, instead of reading as absent through
+// the generated api.QuestPatch nil pointers.
+func TestUpdateQuestNullField(t *testing.T) {
+	s := New(domain.SeedQuests())
+	for _, body := range []string{
+		`{"status":null}`,
+		`{"status":"completed","collected":null}`,
+		`{"collectedDelta":null}`,
+	} {
+		rec := patchQuest(t, s, deliveryQuestID(), body)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("body %s: expected 400, got %d", body, rec.Code)
+		}
+	}
+	for _, q := range s.quests {
+		if q.ID == deliveryQuestID() &&
+			(q.Status != domain.StatusInProgress || q.Delivery.Collected != 16) {
+			t.Errorf("null patch must not apply: %+v", q)
+		}
+	}
+}
+
 func TestUpdateQuestEmptyPatch(t *testing.T) {
 	s := New(domain.SeedQuests())
 	rec := patchQuest(t, s, domain.SeedQuests()[0].ID, `{}`)
@@ -858,6 +881,17 @@ func TestCollectedDeltaItemBinding(t *testing.T) {
 
 	if rec := post(`{"delta":1}`); rec.Code != http.StatusBadRequest {
 		t.Errorf("missing item: expected 400, got %d", rec.Code)
+	}
+	// A missing or null delta must not read as a present 0
+	// through the generated plain int.
+	for _, body := range []string{
+		`{"item":"新鮮な野菜"}`,
+		`{"delta":null,"item":"新鮮な野菜"}`,
+		`{"delta":1,"item":null}`,
+	} {
+		if rec := post(body); rec.Code != http.StatusBadRequest {
+			t.Errorf("body %s: expected 400, got %d", body, rec.Code)
+		}
 	}
 }
 

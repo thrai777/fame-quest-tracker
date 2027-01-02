@@ -7,6 +7,9 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"strings"
+
+	"github.com/thrai777/fame-quest-tracker/internal/api"
 )
 
 // writeSaveError answers a failed saveLocked: 409 when another
@@ -21,10 +24,14 @@ func writeSaveError(w http.ResponseWriter, err error) {
 }
 
 // optional distinguishes a field that is absent from one that is
-// present with a zero value or an explicit null. PATCH needs all
-// three: absent means "leave unchanged", a present zero value
-// (points 0, route "") is a real edit, and null is rejected for
-// every field except delivery, where it removes the delivery.
+// present with a zero value or an explicit null. The edit (PUT)
+// body needs all three: absent means "leave unchanged", a present
+// zero value (points 0, route "") is a real edit, and null is
+// rejected for every field except delivery, where it removes the
+// delivery. The generated api.QuestEdit type collapses absent and
+// null into one nil pointer, so the edit body and its base check
+// stay handwritten on optional instead of using the generated
+// type.
 type optional[T any] struct {
 	set   bool
 	null  bool
@@ -48,8 +55,8 @@ func (o *optional[T]) UnmarshalJSON(data []byte) error {
 }
 
 // deliveryEdit is the delivery object of an edit (PUT) body. Pointer
-// fields distinguish missing/null from a present value, as in
-// createQuestRequest. collected is not accepted: the count is
+// fields distinguish missing/null from a present value. collected
+// is not accepted: the count is
 // preserved (clamped to the new required) when a delivery is
 // edited, and moved through the count endpoints instead.
 type deliveryEdit struct {
@@ -101,6 +108,71 @@ func decodeStrictJSON(body []byte, v any) error {
 	return nil
 }
 
+// bodyFields returns the top-level fields of a JSON object body,
+// keyed by lower-cased field name. Keys are read in body order
+// and a duplicated field keeps its last occurrence, matching how
+// the struct decode into the generated types resolves duplicates
+// and case variants (encoding/json matches field names
+// case-insensitively, so {"TOTAL":5} filled the old pointer
+// field and must keep counting as a present total). A
+// non-object body (including null) yields no fields. Callers
+// have already strict-decoded the body, so it is one JSON value.
+func bodyFields(body []byte) map[string]json.RawMessage {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	tok, err := dec.Token()
+	if err != nil || tok != json.Delim('{') {
+		return nil
+	}
+	fields := map[string]json.RawMessage{}
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return nil
+		}
+		key, ok := keyTok.(string)
+		if !ok {
+			return nil
+		}
+		var raw json.RawMessage
+		if err := dec.Decode(&raw); err != nil {
+			return nil
+		}
+		fields[strings.ToLower(key)] = raw
+	}
+	return fields
+}
+
+// hasRequiredFields reports whether every named field is present
+// with a non-null value. The generated request types use plain
+// values for required fields (api.Fame.Total, api.GameDate.Date,
+// api.CollectedDelta.Delta), which cannot tell a missing or null
+// field from a present zero value; this check keeps the strict
+// missing/null rejection the handwritten pointer fields had.
+func hasRequiredFields(body []byte, names ...string) bool {
+	fields := bodyFields(body)
+	for _, name := range names {
+		raw, ok := fields[strings.ToLower(name)]
+		if !ok || string(raw) == "null" {
+			return false
+		}
+	}
+	return true
+}
+
+// hasNullField reports whether any named field is present with an
+// explicit null. The generated api.QuestPatch collapses absent
+// and null into one nil pointer, but PATCH rejects null instead
+// of treating it as "leave unchanged".
+func hasNullField(body []byte, names ...string) bool {
+	fields := bodyFields(body)
+	for _, name := range names {
+		if raw, ok := fields[strings.ToLower(name)]; ok && string(raw) == "null" {
+			return true
+		}
+	}
+	return false
+}
+
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
@@ -110,5 +182,5 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 }
 
 func writeError(w http.ResponseWriter, status int, message string) {
-	writeJSON(w, status, map[string]string{"error": message})
+	writeJSON(w, status, api.Error{Error: message})
 }

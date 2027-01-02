@@ -3,12 +3,9 @@ package server
 import (
 	"net/http"
 
+	"github.com/thrai777/fame-quest-tracker/internal/api"
 	"github.com/thrai777/fame-quest-tracker/internal/domain"
 )
-
-type dateResponse struct {
-	Date string `json:"date"`
-}
 
 func (s *Server) handleGetDate(w http.ResponseWriter, r *http.Request) {
 	unlock, ok := s.lockForRead(w)
@@ -18,7 +15,7 @@ func (s *Server) handleGetDate(w http.ResponseWriter, r *http.Request) {
 	date := s.currentDate
 	s.setGenerationHeader(w)
 	unlock()
-	writeJSON(w, http.StatusOK, dateResponse{Date: date})
+	writeJSON(w, http.StatusOK, api.GameDate{Date: date})
 }
 
 // handlePutDate sets the current in-game date that deadline alerts
@@ -28,18 +25,18 @@ func (s *Server) handlePutDate(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	// Pointer field so a missing or null date is rejected instead
-	// of silently clearing the current date.
-	var req struct {
-		Date *string `json:"date"`
-	}
-	if err := decodeStrictJSON(body, &req); err != nil || req.Date == nil {
+	// hasRequiredFields so a missing or null date is rejected
+	// instead of silently clearing the current date through the
+	// generated plain string.
+	var req api.GameDate
+	if err := decodeStrictJSON(body, &req); err != nil ||
+		!hasRequiredFields(body, "date") {
 		writeError(w, http.StatusBadRequest, "リクエストボディが不正です")
 		return
 	}
 	date := ""
-	if *req.Date != "" {
-		d, valid := domain.ParseGameDate(*req.Date)
+	if req.Date != "" {
+		d, valid := domain.ParseGameDate(req.Date)
 		if !valid {
 			writeError(w, http.StatusBadRequest, "日付が不正です（例: 7/29）")
 			return
@@ -61,5 +58,5 @@ func (s *Server) handlePutDate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.setGenerationHeader(w)
-	writeJSON(w, http.StatusOK, dateResponse{Date: s.currentDate})
+	writeJSON(w, http.StatusOK, api.GameDate{Date: s.currentDate})
 }

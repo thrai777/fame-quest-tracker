@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"sync"
 
+	"github.com/thrai777/fame-quest-tracker/internal/api"
 	"github.com/thrai777/fame-quest-tracker/internal/domain"
 )
 
@@ -135,7 +136,11 @@ func (s *Server) Handler() http.Handler {
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	// The health schema is inline in api/openapi.yaml, so models
+	// generation yields only the status enum type, no body struct.
+	writeJSON(w, http.StatusOK, struct {
+		Status api.GetHealth200JSONResponseBodyStatus `json:"status"`
+	}{Status: api.Ok})
 }
 
 func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {

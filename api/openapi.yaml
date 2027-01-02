@@ -1,7 +1,8 @@
 # fame-quest-tracker の JSON API 定義（OpenAPI 3.0.3）。
 #
-# スキーマの正はこのファイル。サーバー（Go）・クライアント（TypeScript）
-# 両側の型はここから生成する（段階移行中。現時点では TypeScript 側のみ）。
+# スキーマの正はこのファイル。サーバー（Go、internal/api/、
+# oapi-codegen）・クライアント（TypeScript、web/src/api/、
+# openapi-typescript）両側の型はここから生成する。
 # 認証系（/auth/*）と静的配信はブラウザ遷移用で JSON API ではないため
 # 対象外。概要・競合仕様の説明は README の API 節を参照。
 #
