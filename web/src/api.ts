@@ -136,8 +136,12 @@ async function patchQuest(
 
 // idempotencyKey は、結果不明の作成を再送しても重複しないよう同じ
 // 送信内容に同じキーを付けるためのもの（サーバーがキーから id を
-// 導出する）
-export type NewQuest = components['schemas']['QuestCreate']
+// 導出する）。API 上は points / route も省略可能だが、渡し忘れを
+// 型で検出できるようフロント側では必須にする
+export type NewQuest = Omit<
+  components['schemas']['QuestCreate'],
+  'points' | 'route'
+> & { points: number; route: string }
 
 // クエストを新規作成する。id と status（未受注）はサーバーが付ける。
 export async function createQuest(input: NewQuest): Promise<Quest> {

@@ -18,11 +18,13 @@ info:
     - エラー応答はすべて `{"error": "メッセージ"}` 形式。
     - 変更系リクエストのボディ上限は 4096 バイト（末尾の空白も含む）。
       未知フィールドを含むボディは 400 で拒否される。
-    - `/api/*` の応答には状態の世代 `X-State-Generation` が付く。
-      変更系リクエストでこのヘッダーを送ると、世代が現在のものと
-      異なる場合（全データの置き換え前に開いた画面からの操作）に
-      409 になる。ヘッダーを付けない呼び出しはそのまま通る。
-      世代ヘッダーの値が整数として読めない場合は 400。
+    - `/api/*` の成功応答と 404 / 409 応答には状態の世代
+      `X-State-Generation` が付く（検証エラー 400・未認証 401 には
+      付かない。500 は場合による）。変更系リクエストでこのヘッダーを
+      送ると、世代が現在のものと異なる場合（全データの置き換え前に
+      開いた画面からの操作）に 409 になる。ヘッダーを付けない
+      呼び出しはそのまま通る。世代ヘッダーの値が整数として
+      読めない場合は 400。
     - 認証が設定された構成では、未認証の `/api/*` リクエストは
       401 になる（`/health` は認証対象外）。
 paths:
@@ -478,6 +480,9 @@ components:
             $ref: '#/components/schemas/Error'
     NotFound:
       description: クエストが見つからない
+      headers:
+        X-State-Generation:
+          $ref: '#/components/headers/X-State-Generation'
       content:
         application/json:
           schema:
@@ -487,6 +492,9 @@ components:
         競合（世代不一致、編集の base 不一致、納品物の変更、
         冪等キーの内容違い・削除後再送、保存時の版競合など）。
         クライアントは再読み込みしてからやり直す。
+      headers:
+        X-State-Generation:
+          $ref: '#/components/headers/X-State-Generation'
       content:
         application/json:
           schema:
@@ -530,9 +538,13 @@ components:
     DeliveryInput:
       type: object
       additionalProperties: false
+      nullable: true
       description: |
         作成・編集で指定する納品。集めた個数は受け付けない
         （編集時は保持され、新しい必要数でクランプされる）。
+        null の意味は文脈で変わる。作成では省略と同じ扱い、
+        編集では納品の削除、編集の base では「編集開始時点で
+        納品がなかった」ことを表す。
       required:
         - item
         - required
@@ -573,9 +585,10 @@ components:
           description: ルート名（例：カイ編）。空文字もあり得る
         deadline:
           type: string
-          # ゲーム内日付 "月/日"（月 1〜12、日 1〜30、先行ゼロなし）
-          pattern: '^(1[0-2]|[1-9])/(30|[12][0-9]|[1-9])$'
-          description: ゲーム内期日（例：9/1）。期日なしのときは省略される
+          description: |
+            ゲーム内期日（例：9/1、月 1〜12・日 1〜30、先行ゼロなし）。
+            期日なしのときは省略される。期日検証が入る前の旧データでは
+            自由形式の値（「未定」など）がそのまま返ることがある。
         status:
           $ref: '#/components/schemas/QuestStatus'
         note:
@@ -588,7 +601,8 @@ components:
       additionalProperties: false
       description: |
         クエスト追加のボディ。`name` のみ必須で、省略した項目は
-        ゼロ値・空文字になる。`deadline` の空文字は期日なし。
+        ゼロ値・空文字になる。省略可能な項目の明示的な null も
+        省略と同じ扱い。`deadline` の空文字は期日なし。
         日付の先行ゼロは受け付けて正規化される。
       required:
         - name
@@ -598,19 +612,24 @@ components:
           minLength: 1
         points:
           type: integer
+          nullable: true
           minimum: 0
           maximum: 1000000000
         route:
           type: string
+          nullable: true
         deadline:
           type: string
+          nullable: true
           description: ゲーム内期日（例：9/1）。空文字は期日なし
         note:
           type: string
+          nullable: true
         delivery:
           $ref: '#/components/schemas/DeliveryInput'
         idempotencyKey:
           type: string
+          nullable: true
           maxLength: 128
           pattern: '^[A-Za-z0-9][A-Za-z0-9._-]*$'
           description: |
@@ -645,16 +664,52 @@ components:
         note:
           type: string
         delivery:
-          allOf:
-            - $ref: '#/components/schemas/DeliveryInput'
-          nullable: true
-          description: null で納品を削除する
-        # base の中身は編集フィールドと同じ形（base 自身は含まない）だが、
-        # 再帰参照で近似している。base 内の未知フィールド（base の
-        # ネスト含む）や欠落／null／ゼロ値の区別など、厳密さは
-        # サーバー側の検証で担保する。
+          $ref: '#/components/schemas/DeliveryInput'
         base:
-          $ref: '#/components/schemas/QuestEdit'
+          $ref: '#/components/schemas/QuestEditBase'
+    QuestEditBase:
+      type: object
+      additionalProperties: false
+      nullable: true
+      description: |
+        編集開始時点の値（変更するフィールド分）。現在値と照合され、
+        同じフィールドが先に更新されていたら 409 になる。null は
+        照合なし。`delivery: null` は「編集開始時点で納品が
+        なかった」ことを表し、`delivery` 以外のフィールドの null は
+        現在値と一致しないため 409 になる。納品の照合は品目と
+        必要数のみで、集めた個数は対象外。
+      properties:
+        name:
+          type: string
+          nullable: true
+        points:
+          type: integer
+          nullable: true
+        route:
+          type: string
+          nullable: true
+        deadline:
+          type: string
+          nullable: true
+          description: 編集開始時点の期日（期日なしは空文字）
+        note:
+          type: string
+          nullable: true
+        delivery:
+          type: object
+          additionalProperties: false
+          nullable: true
+          description: |
+            編集開始時点の納品（品目と必要数のみ照合）。null は
+            納品がなかったことを表す。item / required の欠落や
+            null は現在値と一致しないため 409 になる。
+          properties:
+            item:
+              type: string
+              nullable: true
+            required:
+              type: integer
+              nullable: true
     QuestPatch:
       type: object
       additionalProperties: false
@@ -709,7 +764,8 @@ components:
           description: |
             現在のゲーム内日付（例：7/29、月 1〜12・日 1〜30）。
             空文字は未設定（PUT ではクリア）。PUT の先行ゼロは
-            受け付けて正規化される。
+            受け付けて正規化される。GET では、検証が入る前の
+            旧データの自由形式の値がそのまま返ることがある。
     Error:
       type: object
       additionalProperties: false

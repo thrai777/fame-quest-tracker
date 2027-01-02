@@ -203,13 +203,16 @@ export interface components {
         /**
          * @description 作成・編集で指定する納品。集めた個数は受け付けない
          *     （編集時は保持され、新しい必要数でクランプされる）。
+         *     null の意味は文脈で変わる。作成では省略と同じ扱い、
+         *     編集では納品の削除、編集の base では「編集開始時点で
+         *     納品がなかった」ことを表す。
          */
         DeliveryInput: {
             /** @description 納品物 */
             item: string;
             /** @description 必要な個数 */
             required: number;
-        };
+        } | null;
         Quest: {
             /** @description サーバー生成の id */
             id: string;
@@ -219,7 +222,11 @@ export interface components {
             points: number;
             /** @description ルート名（例：カイ編）。空文字もあり得る */
             route: string;
-            /** @description ゲーム内期日（例：9/1）。期日なしのときは省略される */
+            /**
+             * @description ゲーム内期日（例：9/1、月 1〜12・日 1〜30、先行ゼロなし）。
+             *     期日なしのときは省略される。期日検証が入る前の旧データでは
+             *     自由形式の値（「未定」など）がそのまま返ることがある。
+             */
             deadline?: string;
             status: components["schemas"]["QuestStatus"];
             /** @description メモ。空のときは省略される */
@@ -228,22 +235,23 @@ export interface components {
         };
         /**
          * @description クエスト追加のボディ。`name` のみ必須で、省略した項目は
-         *     ゼロ値・空文字になる。`deadline` の空文字は期日なし。
+         *     ゼロ値・空文字になる。省略可能な項目の明示的な null も
+         *     省略と同じ扱い。`deadline` の空文字は期日なし。
          *     日付の先行ゼロは受け付けて正規化される。
          */
         QuestCreate: {
             name: string;
-            points?: number;
-            route?: string;
+            points?: number | null;
+            route?: string | null;
             /** @description ゲーム内期日（例：9/1）。空文字は期日なし */
-            deadline?: string;
-            note?: string;
+            deadline?: string | null;
+            note?: string | null;
             delivery?: components["schemas"]["DeliveryInput"];
             /**
              * @description 任意の冪等キー。id がキーから導出され、同じキー・同じ
              *     内容の再送は既存クエストを 200 で返す。
              */
-            idempotencyKey?: string;
+            idempotencyKey?: string | null;
         };
         /**
          * @description クエスト編集（PUT）のボディ。指定したフィールドだけが
@@ -263,10 +271,34 @@ export interface components {
             /** @description ゲーム内期日（例：9/1）。空文字でクリア */
             deadline?: string;
             note?: string;
-            /** @description null で納品を削除する */
-            delivery?: components["schemas"]["DeliveryInput"] | null;
-            base?: components["schemas"]["QuestEdit"];
+            delivery?: components["schemas"]["DeliveryInput"];
+            base?: components["schemas"]["QuestEditBase"];
         };
+        /**
+         * @description 編集開始時点の値（変更するフィールド分）。現在値と照合され、
+         *     同じフィールドが先に更新されていたら 409 になる。null は
+         *     照合なし。`delivery: null` は「編集開始時点で納品が
+         *     なかった」ことを表し、`delivery` 以外のフィールドの null は
+         *     現在値と一致しないため 409 になる。納品の照合は品目と
+         *     必要数のみで、集めた個数は対象外。
+         */
+        QuestEditBase: {
+            name?: string | null;
+            points?: number | null;
+            route?: string | null;
+            /** @description 編集開始時点の期日（期日なしは空文字） */
+            deadline?: string | null;
+            note?: string | null;
+            /**
+             * @description 編集開始時点の納品（品目と必要数のみ照合）。null は
+             *     納品がなかったことを表す。item / required の欠落や
+             *     null は現在値と一致しないため 409 になる。
+             */
+            delivery?: {
+                item?: string | null;
+                required?: number | null;
+            } | null;
+        } | null;
         /**
          * @description 状態・納品個数の変更（PATCH）のボディ。少なくとも 1 つが
          *     必要で、`collected` と `collectedDelta` は同時に指定
@@ -297,7 +329,8 @@ export interface components {
             /**
              * @description 現在のゲーム内日付（例：7/29、月 1〜12・日 1〜30）。
              *     空文字は未設定（PUT ではクリア）。PUT の先行ゼロは
-             *     受け付けて正規化される。
+             *     受け付けて正規化される。GET では、検証が入る前の
+             *     旧データの自由形式の値がそのまま返ることがある。
              */
             date: string;
         };
@@ -328,6 +361,7 @@ export interface components {
         /** @description クエストが見つからない */
         NotFound: {
             headers: {
+                "X-State-Generation": components["headers"]["X-State-Generation"];
                 [name: string]: unknown;
             };
             content: {
@@ -341,6 +375,7 @@ export interface components {
          */
         Conflict: {
             headers: {
+                "X-State-Generation": components["headers"]["X-State-Generation"];
                 [name: string]: unknown;
             };
             content: {
