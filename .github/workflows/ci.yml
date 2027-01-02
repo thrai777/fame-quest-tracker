@@ -86,6 +86,25 @@ jobs:
       - name: Build
         run: npm run build
 
+  # peer 依存の衝突検出。Dependabot が peer と両立しない major 更新の
+  # lockfile を作ると npm ci が ERESOLVE で落ちるため、web / api 両方の
+  # インストールと依存ツリー検証（npm ls）を独立ジョブで必須化する。
+  # 生成ステップ側の npm ci だけに頼ると、ジョブ構成変更で検出が
+  # 外れる恐れがあるため分離する。
+  deps:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+      - name: Install web dependencies and verify peer tree
+        run: |
+          npm --prefix web ci
+          npm --prefix web ls --all
+      - name: Install api dependencies and verify peer tree
+        run: |
+          npm --prefix api ci
+          npm --prefix api ls --all
+
   docker:
     runs-on: ubuntu-latest
     steps:

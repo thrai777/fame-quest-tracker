@@ -1,12 +1,16 @@
-import type { components } from './api/schema'
+import type {
+  Error as ApiError,
+  Fame,
+  GameDate,
+  QuestCreate,
+  QuestEdit as GeneratedQuestEdit,
+  QuestPatch as GeneratedQuestPatch,
+} from './api/schema'
 import type { Quest, QuestStatus } from './types'
 
 // リクエスト／レスポンスの型は api/openapi.yaml から生成した型を使う
-// （src/api/schema.d.ts）。fetch ラッパー自体（世代ヘッダーの保持、
+// （src/api/schema.ts）。fetch ラッパー自体（世代ヘッダーの保持、
 // 401 リダイレクト、名声ヘッダーの解釈、ConflictError）は手書き。
-type ApiError = components['schemas']['Error']
-type Fame = components['schemas']['Fame']
-type GameDate = components['schemas']['GameDate']
 
 export class ConflictError extends Error {
   constructor() {
@@ -25,14 +29,14 @@ export async function fetchQuests(signal?: AbortSignal): Promise<Quest[]> {
   return (await res.json()) as Quest[]
 }
 
-export type QuestPatch = components['schemas']['QuestPatch']
+export type QuestPatch = GeneratedQuestPatch
 
 // 編集フィールド。指定したものだけが書き換わる。deadline は空文字で
 // クリア、delivery は null で納品を削除する。base は編集開始時点の値
 // （変更するフィールド分）で、サーバー側で現在値と照合され、同じ
 // フィールドが先に更新されていたら 409 になる（2タブ同時編集の
 // 後勝ち上書き防止）
-export type QuestEdit = components['schemas']['QuestEdit']
+export type QuestEdit = GeneratedQuestEdit
 
 // 認証はGoogleログインのセッションCookie（同一オリジンなので
 // fetchに自動で付く）。セッション切れで401が返ったらログインへ。
@@ -149,10 +153,10 @@ async function patchQuest(
 // 送信内容に同じキーを付けるためのもの（サーバーがキーから id を
 // 導出する）。API 上は points / route も省略可能だが、渡し忘れを
 // 型で検出できるようフロント側では必須にする
-export type NewQuest = Omit<
-  components['schemas']['QuestCreate'],
-  'points' | 'route'
-> & { points: number; route: string }
+export type NewQuest = Omit<QuestCreate, 'points' | 'route'> & {
+  points: number
+  route: string
+}
 
 // クエストを新規作成する。id と status（未受注）はサーバーが付ける。
 export async function createQuest(input: NewQuest): Promise<Quest> {

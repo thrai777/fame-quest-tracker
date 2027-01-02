@@ -71,6 +71,6 @@ CI（`.github/workflows/ci.yml`）は go / web / docker / e2e の4ジョブで�
 ## 依存関係の更新ルール
 
 - 依存関係の更新は週次（月曜朝、Asia/Tokyo）でボットが PR を作成する。役割分担は、Dependabot（`.github/dependabot.yml`）が Go モジュール / npm / GitHub Actions、Renovate（`renovate.json`）が `mise.toml` のツールピン（Go / Node / golangci-lint）と Dockerfile のベースイメージ（ツールチェーンとしてまとめて上げる）
-- 自動マージはボット（Dependabot / Renovate）の PR だけに限定する。patch/minor は CI が通れば自動マージされ、main へのマージで自動デプロイまで進む（Dependabot の自動マージでは push で CI が起動しないため、マージ後に CI を明示起動してデプロイへつなげる）。major は自動マージせず、手動で確認して取り込む
+- 自動マージはボット（Dependabot / Renovate）の PR だけに限定する。patch/minor は CI の全ジョブ（go / web / docker / e2e / deps。ブランチ保護の必須チェック）が通れば自動マージされ、main へのマージで自動デプロイまで進む（Dependabot の自動マージでは push で CI が起動しないため、マージ後に CI を明示起動してデプロイへつなげる）。major は自動マージせず、手動で確認して取り込む。peer 依存の衝突は deps ジョブ（web / api 両方の `npm ci` と `npm ls --all`）で検出する
 - 人間の PR は自動マージの対象外で、従来どおり手動マージ
 - セキュリティ更新（vulnerability alerts）はスケジュールを待たずに PR が作成される

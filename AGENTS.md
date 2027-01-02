@@ -53,7 +53,7 @@ CI（`.github/workflows/ci.yml`）は go / web / docker / e2e の4ジョブ。�
 - **状態の保存**: Postgresでは `app_state` テーブルの jsonb 1行 + `state_history`（直近200件）。サーバーは状態をメモリに保持して書き戻す。スキーマはgooseマイグレーション（`internal/server/migrations/`）、クエリはsqlc生成（`sqlc.yaml`、再生成は `go tool sqlc generate`）。Neonはプール接続ではなく直接接続が前提（理由は `docs/operations.md`、jsonb状態モデルの理由は `docs/adr/0001-state-as-jsonb.md`）
 - **認証はfail-closed**: 認証系環境変数が1つでもあれば全部必須。公開構成（`FQT_DATABASE_URL` 設定時）で認証未設定なら起動を拒否する。ローカル（ファイル保存・認証なし）の既定待受はループバックのみ
 - 入力検証は厳格に（未知フィールド・欠落とnullと0の区別・上限値）。既存の検証水準を下げない
-- **API型の正は `api/openapi.yaml`**。Go型は `internal/api/`（oapi-codegen、設定 `api/oapi-codegen.yaml`）、TypeScript型は `web/src/api/`（openapi-typescript、ツールは `api/` に分離）に生成してコミットする。再生成は `mise run generate:api`（片側だけなら `mise run generate:api:go` / `mise run generate:api:ts`）に一本化し、CI の go / web ジョブがそれぞれ生成差分をチェックする（sqlc と同じ方式）。編集PUTの3状態（欠落／ゼロ値／null）と `base` 照合は生成型で区別できないため手書き（`optional[T]`）のまま。生成型の必須フィールドの欠落・null区別は `hasRequiredFields` / `hasNullField` で担保する
+- **API型の正は `api/openapi.yaml`**。Go型は `internal/api/`（oapi-codegen、設定 `api/oapi-codegen.yaml`）、TypeScript型は `web/src/api/`（orval、ツールは `api/` に分離。openapi-typescript等はTypeScript 5系コンパイラAPI依存で7系では生成できないため使わない）に生成してコミットする。再生成は `mise run generate:api`（片側だけなら `mise run generate:api:go` / `mise run generate:api:ts`）に一本化し、CI の go / web ジョブがそれぞれ生成差分をチェックする（sqlc と同じ方式）。編集PUTの3状態（欠落／ゼロ値／null）と `base` 照合は生成型で区別できないため手書き（`optional[T]`）のまま。生成型の必須フィールドの欠落・null区別は `hasRequiredFields` / `hasNullField` で担保する
 
 ## 禁止事項
 
