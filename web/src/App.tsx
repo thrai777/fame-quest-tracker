@@ -1,4 +1,6 @@
+import { useState } from 'react'
 import './App.css'
+import { downloadExport, logout } from './api'
 import { DeleteDialog } from './components/DeleteDialog'
 import { GameDateInput } from './components/GameDateInput'
 import { QuestCard } from './components/QuestCard'
@@ -40,7 +42,50 @@ export default function App() {
     handleDeleteConfirm,
     handleFameInputChange,
     handleDateInputChange,
+    stopSync,
   } = useQuestSync()
+  const [loggedOut, setLoggedOut] = useState(false)
+  const [exporting, setExporting] = useState(false)
+  const [exportError, setExportError] = useState<string | null>(null)
+  const [loggingOut, setLoggingOut] = useState(false)
+  const [logoutError, setLogoutError] = useState<string | null>(null)
+
+  const handleExport = async () => {
+    setExporting(true)
+    setExportError(null)
+    try {
+      await downloadExport()
+    } catch (e) {
+      setExportError(
+        e instanceof Error ? e.message : 'エクスポートに失敗しました',
+      )
+    } finally {
+      setExporting(false)
+    }
+  }
+
+  const handleLogout = async () => {
+    setLoggingOut(true)
+    setLogoutError(null)
+    try {
+      // 送信中の保存がCookie削除後に401を受けても自動再ログイン
+      // しないよう、logout()側で401遷移を抑止する。同期の停止は
+      // 成功後だけ行い、失敗時に保存待ちや初期取得を壊さない
+      await logout()
+      stopSync()
+      // 自動で /auth/login へ行くとGoogle側のセッションで即
+      // 再ログインしてしまうため、完了表示に留めて明示的な
+      // ログイン操作を待つ
+      setLoggedOut(true)
+    } catch (e) {
+      setLogoutError(
+        e instanceof Error ? e.message : 'ログアウトに失敗しました',
+      )
+    } finally {
+      setLoggingOut(false)
+    }
+  }
+
   const inProgress = quests.filter((q) => q.status === 'in_progress')
   const totalPoints = inProgress.reduce((sum, q) => sum + q.points, 0)
 
@@ -68,6 +113,18 @@ export default function App() {
 
   const fame = fameProgress(fameTotal)
   const toLevel8 = pointsToLevel(fameTotal, 8)
+
+  if (loggedOut) {
+    return (
+      <div className="app logged-out">
+        <h1>名声クエスト帳</h1>
+        <p role="status">ログアウトしました</p>
+        <a className="data-button" href="/auth/login">
+          ログイン
+        </a>
+      </div>
+    )
+  }
 
   return (
     <div className="app">
@@ -139,21 +196,20 @@ export default function App() {
           {dateSaveError && <span className="date-hint">{dateSaveError}</span>}
         </div>
         <div className="data-controls">
-          <a className="data-button" href="/api/export" download>
-            エクスポート
-          </a>
           <button
             type="button"
             className="data-button"
-            onClick={() => {
-              void fetch('/auth/logout', { method: 'POST' }).then(() => {
-                window.location.href = '/auth/login'
-              })
-            }}
+            disabled={exporting}
+            onClick={() => void handleExport()}
           >
-            ログアウト
+            エクスポート
           </button>
           {dataMessage && <span className="data-message">{dataMessage}</span>}
+          {exportError && (
+            <span className="error" role="alert">
+              {exportError}
+            </span>
+          )}
         </div>
       </header>
       <main>
@@ -219,6 +275,21 @@ export default function App() {
           </ul>
         )}
       </main>
+      <footer className="app-footer">
+        <button
+          type="button"
+          className="data-button"
+          disabled={loggingOut}
+          onClick={() => void handleLogout()}
+        >
+          ログアウト
+        </button>
+        {logoutError && (
+          <span className="error" role="alert">
+            {logoutError}
+          </span>
+        )}
+      </footer>
       {deleteTarget && (
         <DeleteDialog
           quest={deleteTarget}

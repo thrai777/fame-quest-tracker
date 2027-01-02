@@ -45,6 +45,11 @@ updates:
         update-types:
           - "minor"
           - "patch"
+    # openapi-typescript の peer は typescript ^5.x のため、
+    # 6 系以降への major 更新は peer 対応まで止める
+    ignore:
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
 
   # GitHub Actions のバージョン
   - package-ecosystem: "github-actions"

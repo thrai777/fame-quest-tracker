@@ -690,3 +690,165 @@ test.describe.serial('主要フロー', () => {
     await page.unroute('**/api/quests/*')
   })
 })
+
+// 認証まわり（Issue #67 / #68）。E2E環境は認証なしのため、
+// 401・ログアウト応答はルート差し替えで再現する。
+test.describe('エクスポートとログアウト', () => {
+  test('エクスポートでJSONファイルがダウンロードできる', async ({ page }) => {
+    await page.goto('/')
+    const downloadPromise = page.waitForEvent('download')
+    await page.getByRole('button', { name: 'エクスポート' }).click()
+    const download = await downloadPromise
+    expect(download.suggestedFilename()).toBe('fame-quest-tracker.json')
+  })
+
+  test('エクスポートが401なら生JSONではなくログインへ遷移する', async ({
+    page,
+  }) => {
+    await page.route('**/api/export', async (route) => {
+      await route.fulfill({
+        status: 401,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: '認証が必要です' }),
+      })
+    })
+    await page.goto('/')
+    await page.getByRole('button', { name: 'エクスポート' }).click()
+    await page.waitForURL('**/auth/login')
+    expect(new URL(page.url()).pathname).toBe('/auth/login')
+  })
+
+  test('ログアウトは画面下部にあり、完了表示に留まって自動再ログインしない', async ({
+    page,
+  }) => {
+    let logoutMethod = ''
+    await page.route('**/auth/logout', async (route) => {
+      logoutMethod = route.request().method()
+      await route.fulfill({ status: 204 })
+    })
+    await page.goto('/')
+
+    // ヘッダーではなくフッター（画面下部）にある
+    const footer = page.locator('footer.app-footer')
+    const logoutButton = footer.getByRole('button', { name: 'ログアウト' })
+    await expect(logoutButton).toBeVisible()
+    await expect(
+      page.locator('header').getByRole('button', { name: 'ログアウト' }),
+    ).toHaveCount(0)
+    const footerBox = await footer.boundingBox()
+    const listBox = await page.locator('.quest-list').boundingBox()
+    expect(footerBox).not.toBeNull()
+    expect(listBox).not.toBeNull()
+    expect(footerBox!.y).toBeGreaterThan(listBox!.y)
+
+    await logoutButton.click()
+    expect(logoutMethod).toBe('POST')
+    await expect(page.getByText('ログアウトしました')).toBeVisible()
+    // 自動で /auth/login へ遷移しない（明示操作でだけログインする）
+    expect(new URL(page.url()).pathname).toBe('/')
+    await expect(page.getByRole('link', { name: 'ログイン' })).toHaveAttribute(
+      'href',
+      '/auth/login',
+    )
+  })
+
+  test('保存待ちがある状態でログアウトしても自動再ログインしない', async ({
+    page,
+  }) => {
+    await page.route('**/auth/logout', async (route) => {
+      await route.fulfill({ status: 204 })
+    })
+    // Cookie削除後の保存が401になる状況を再現する
+    let fameSaveAttempts = 0
+    await page.route('**/api/fame', async (route) => {
+      if (route.request().method() === 'PUT') {
+        fameSaveAttempts += 1
+        await route.fulfill({
+          status: 401,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: '認証が必要です' }),
+        })
+        return
+      }
+      await route.continue()
+    })
+    await page.goto('/')
+    const fameInput = page.getByLabel(/名声合計/)
+    await expect(fameInput).not.toHaveValue('')
+    const currentFame = Number(await fameInput.inputValue())
+
+    // 名声を編集して保存待ち（600ms）を作ってから即ログアウト
+    await fameInput.fill(String(currentFame + 10))
+    await page
+      .locator('footer.app-footer')
+      .getByRole('button', { name: 'ログアウト' })
+      .click()
+    await expect(page.getByText('ログアウトしました')).toBeVisible()
+
+    // 保存タイマーが発火する時間を過ぎても遷移しない
+    await page.waitForTimeout(1200)
+    expect(new URL(page.url()).pathname).toBe('/')
+    await expect(page.getByText('ログアウトしました')).toBeVisible()
+    // 保存待ち自体が破棄され、401になる通信も起きていない
+    expect(fameSaveAttempts).toBe(0)
+  })
+
+  test('ログアウトに失敗したら保存待ちは破棄されず保存される', async ({
+    page,
+  }) => {
+    await page.route('**/auth/logout', async (route) => {
+      await route.fulfill({
+        status: 403,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: '不正なリクエストです' }),
+      })
+    })
+    let fameSaveAttempts = 0
+    await page.route('**/api/fame', async (route) => {
+      if (route.request().method() === 'PUT') fameSaveAttempts += 1
+      await route.continue()
+    })
+    await page.goto('/')
+    const fameInput = page.getByLabel(/名声合計/)
+    await expect(fameInput).not.toHaveValue('')
+    const currentFame = Number(await fameInput.inputValue())
+
+    await fameInput.fill(String(currentFame + 10))
+    await page
+      .locator('footer.app-footer')
+      .getByRole('button', { name: 'ログアウト' })
+      .click()
+    await expect(
+      page.getByText('ログアウトに失敗しました (HTTP 403)'),
+    ).toBeVisible()
+    // 保存待ちが生きていて、600ms後に保存が送られる
+    await expect.poll(() => fameSaveAttempts).toBe(1)
+    expect(new URL(page.url()).pathname).toBe('/')
+  })
+
+  test('初期読み込み中のログアウト失敗でも読み込みが完了する', async ({
+    page,
+  }) => {
+    await page.route('**/api/quests', async (route) => {
+      await new Promise((resolve) => setTimeout(resolve, 800))
+      await route.continue()
+    })
+    await page.route('**/auth/logout', async (route) => {
+      await route.fulfill({
+        status: 403,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: '不正なリクエストです' }),
+      })
+    })
+    await page.goto('/')
+    await page
+      .locator('footer.app-footer')
+      .getByRole('button', { name: 'ログアウト' })
+      .click()
+    await expect(
+      page.getByText('ログアウトに失敗しました (HTTP 403)'),
+    ).toBeVisible()
+    // 初期取得の応答が破棄されず、一覧が表示される
+    await expect(page.locator('.quest-card').first()).toBeVisible()
+  })
+})

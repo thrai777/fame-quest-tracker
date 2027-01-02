@@ -237,6 +237,34 @@ header h1 {
   color: var(--ok);
 }
 
+/* ログアウトは誤操作を避けるため画面下部に置く */
+.app-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 32px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+
+.logged-out {
+  text-align: center;
+}
+
+.logged-out h1 {
+  font-family: var(--serif);
+  font-size: 1.6rem;
+  letter-spacing: 0.15em;
+  color: var(--gold);
+}
+
+.logged-out .data-button {
+  display: inline-block;
+  margin-top: 12px;
+}
+
 .quest-list {
   list-style: none;
   margin: 0;
