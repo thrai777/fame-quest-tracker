@@ -10,7 +10,6 @@
     "preview": "vite preview",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "generate:api": "npm --prefix ../api ci && npm --prefix ../api run generate:ts",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:e2e": "playwright test"
