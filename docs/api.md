@@ -1,6 +1,6 @@
 # API仕様
 
-fame-quest-tracker の HTTP API の仕様です。状態の保存方式や同時実行の考え方は [architecture.md](architecture.md)、デプロイ・復元・切戻しは [operations.md](operations.md) を参照してください。
+fame-quest-tracker の HTTP API の仕様です。リクエスト／レスポンスの型の正は `api/openapi.yaml`（OpenAPI）で、Go（`internal/api/`）と TypeScript（`web/src/api/`）の型はそこから生成します。状態の保存方式や同時実行の考え方は [architecture.md](architecture.md)、デプロイ・復元・切戻しは [operations.md](operations.md) を参照してください。
 
 ## エンドポイント一覧
 

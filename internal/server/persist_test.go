@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/thrai777/fame-quest-tracker/internal/api"
 	"github.com/thrai777/fame-quest-tracker/internal/domain"
 )
 
@@ -59,7 +60,7 @@ func TestPersistenceRoundTrip(t *testing.T) {
 		t.Errorf("expected first quest completed after reload, got %+v", quests)
 	}
 	rec = doRequest(t, s2, http.MethodGet, "/api/fame", "")
-	var fame fameResponse
+	var fame api.Fame
 	if err := json.NewDecoder(rec.Body).Decode(&fame); err != nil {
 		t.Fatalf("decode fame: %v", err)
 	}
@@ -90,7 +91,7 @@ func TestFameEndpoints(t *testing.T) {
 	s := New(domain.SeedQuests())
 
 	rec := doRequest(t, s, http.MethodGet, "/api/fame", "")
-	var fame fameResponse
+	var fame api.Fame
 	if err := json.NewDecoder(rec.Body).Decode(&fame); err != nil {
 		t.Fatalf("decode fame: %v", err)
 	}
@@ -220,7 +221,7 @@ func getDate(t *testing.T, s *Server) string {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /api/date: expected 200, got %d", rec.Code)
 	}
-	var resp dateResponse
+	var resp api.GameDate
 	if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
 		t.Fatalf("decode date: %v", err)
 	}

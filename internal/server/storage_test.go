@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/thrai777/fame-quest-tracker/internal/api"
 	"github.com/thrai777/fame-quest-tracker/internal/domain"
 )
 
@@ -93,7 +94,7 @@ func TestServerRollsBackOnSaveFailure(t *testing.T) {
 		t.Fatalf("PUT /api/fame with failing storage: expected 500, got %d", rec.Code)
 	}
 	rec = doRequest(t, s, http.MethodGet, "/api/fame", "")
-	var fame fameResponse
+	var fame api.Fame
 	if err := json.NewDecoder(rec.Body).Decode(&fame); err != nil {
 		t.Fatalf("decode fame: %v", err)
 	}
@@ -225,7 +226,7 @@ func TestServerConflictResyncsAndReturns409(t *testing.T) {
 		t.Fatalf("PUT /api/fame with conflict: expected 409, got %d", rec.Code)
 	}
 	rec = doRequest(t, s, http.MethodGet, "/api/fame", "")
-	var fame fameResponse
+	var fame api.Fame
 	if err := json.NewDecoder(rec.Body).Decode(&fame); err != nil {
 		t.Fatalf("decode fame: %v", err)
 	}

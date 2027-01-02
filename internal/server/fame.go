@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/thrai777/fame-quest-tracker/internal/api"
 	"github.com/thrai777/fame-quest-tracker/internal/domain"
 )
 
@@ -93,10 +94,6 @@ func (s *Server) setFameHeaders(w http.ResponseWriter, appliedDelta int) {
 	w.Header().Set(fameSeqHeader, strconv.FormatInt(s.fameSeq, 10))
 }
 
-type fameResponse struct {
-	Total int `json:"total"`
-}
-
 func (s *Server) handleGetFame(w http.ResponseWriter, r *http.Request) {
 	unlock, ok := s.lockForRead(w)
 	if !ok {
@@ -106,7 +103,7 @@ func (s *Server) handleGetFame(w http.ResponseWriter, r *http.Request) {
 	s.setGenerationHeader(w)
 	s.setFameHeaders(w, 0)
 	unlock()
-	writeJSON(w, http.StatusOK, fameResponse{Total: total})
+	writeJSON(w, http.StatusOK, api.Fame{Total: total})
 }
 
 func (s *Server) handlePutFame(w http.ResponseWriter, r *http.Request) {
@@ -114,16 +111,15 @@ func (s *Server) handlePutFame(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	// Pointer field so a missing or null total is rejected instead
-	// of silently saving 0.
-	var req struct {
-		Total *int `json:"total"`
-	}
-	if err := decodeStrictJSON(body, &req); err != nil || req.Total == nil {
+	// hasRequiredFields so a missing or null total is rejected
+	// instead of silently saving 0 through the generated plain int.
+	var req api.Fame
+	if err := decodeStrictJSON(body, &req); err != nil ||
+		!hasRequiredFields(body, "total") {
 		writeError(w, http.StatusBadRequest, "リクエストボディが不正です")
 		return
 	}
-	total := *req.Total
+	total := req.Total
 	if total > maxFameTotal {
 		writeError(w, http.StatusBadRequest, "total が上限を超えています")
 		return
@@ -151,5 +147,5 @@ func (s *Server) handlePutFame(w http.ResponseWriter, r *http.Request) {
 	}
 	s.setGenerationHeader(w)
 	s.setFameHeaders(w, 0)
-	writeJSON(w, http.StatusOK, fameResponse{Total: s.fameTotal})
+	writeJSON(w, http.StatusOK, api.Fame{Total: s.fameTotal})
 }

@@ -172,6 +172,32 @@ func TestUpdateQuestCollectedOnNonDelivery(t *testing.T) {
 	}
 }
 
+// TestUpdateQuestNullField: an explicit null is rejected even
+// alongside a valid field, instead of reading as absent through
+// the generated api.QuestPatch nil pointers.
+func TestUpdateQuestNullField(t *testing.T) {
+	s := New(domain.SeedQuests())
+	for _, body := range []string{
+		`{"status":null}`,
+		`{"status":"completed","collected":null}`,
+		`{"collectedDelta":null}`,
+		// encoding/json folds \u017f (ſ) to s, so this fills
+		// Status too and must count as an explicit null.
+		`{"\u017ftatus":null,"collected":17}`,
+	} {
+		rec := patchQuest(t, s, deliveryQuestID(), body)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("body %s: expected 400, got %d", body, rec.Code)
+		}
+	}
+	for _, q := range s.quests {
+		if q.ID == deliveryQuestID() &&
+			(q.Status != domain.StatusInProgress || q.Delivery.Collected != 16) {
+			t.Errorf("null patch must not apply: %+v", q)
+		}
+	}
+}
+
 func TestUpdateQuestEmptyPatch(t *testing.T) {
 	s := New(domain.SeedQuests())
 	rec := patchQuest(t, s, domain.SeedQuests()[0].ID, `{}`)
@@ -329,6 +355,19 @@ func TestCreateQuestDelivery(t *testing.T) {
 	}
 }
 
+// TestCreateQuestDeliveryMergedDuplicate: a duplicated delivery
+// object merges in the struct decode, as it did before the
+// generated types; only a trailing null is rejected (covered in
+// TestCreateQuestInvalid).
+func TestCreateQuestDeliveryMergedDuplicate(t *testing.T) {
+	s := New(domain.SeedQuests())
+	rec := postQuest(t, s,
+		`{"name":"納入","delivery":{"item":"野菜"},"delivery":{"required":3}}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected 201, got %d: %s", rec.Code, rec.Body)
+	}
+}
+
 func TestCreateQuestInvalid(t *testing.T) {
 	cases := map[string]string{
 		"missing name":           `{"points":100}`,
@@ -343,8 +382,16 @@ func TestCreateQuestInvalid(t *testing.T) {
 		"delivery empty item":    `{"name":"x","delivery":{"item":"","required":3}}`,
 		"delivery required zero": `{"name":"x","delivery":{"item":"野菜","required":0}}`,
 		"delivery collected":     `{"name":"x","delivery":{"item":"野菜","required":3,"collected":1}}`,
-		"not json":               `not json`,
-		"NUL in name":            "{\"name\":\"a\\u0000b\"}",
+		// A trailing null after a value must not leave the
+		// earlier value in place through the generated plain
+		// string/int fields.
+		"name value then null":        `{"name":"x","name":null}`,
+		"name folded then null":       `{"NAME":"x","name":null}`,
+		"delivery item then null":     `{"name":"x","delivery":{"item":"野菜","required":3,"item":null}}`,
+		"delivery required then null": `{"name":"x","delivery":{"item":"野菜","required":3,"required":null}}`,
+		"delivery merged null":        `{"name":"x","delivery":{"item":"野菜","required":3},"delivery":{"required":null}}`,
+		"not json":                    `not json`,
+		"NUL in name":                 "{\"name\":\"a\\u0000b\"}",
 	}
 	for name, body := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -858,6 +905,17 @@ func TestCollectedDeltaItemBinding(t *testing.T) {
 
 	if rec := post(`{"delta":1}`); rec.Code != http.StatusBadRequest {
 		t.Errorf("missing item: expected 400, got %d", rec.Code)
+	}
+	// A missing or null delta must not read as a present 0
+	// through the generated plain int.
+	for _, body := range []string{
+		`{"item":"新鮮な野菜"}`,
+		`{"delta":null,"item":"新鮮な野菜"}`,
+		`{"delta":1,"item":null}`,
+	} {
+		if rec := post(body); rec.Code != http.StatusBadRequest {
+			t.Errorf("body %s: expected 400, got %d", body, rec.Code)
+		}
 	}
 }
 

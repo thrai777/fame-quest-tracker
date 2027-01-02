@@ -4,16 +4,20 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/thrai777/fame-quest-tracker/internal/api"
 	"github.com/thrai777/fame-quest-tracker/internal/domain"
 )
 
-// editQuestRequest is the body of PUT /api/quests/{id}: the
-// quest's content fields, all optional, at least one present.
-// Only the fields present are rewritten; deadline "" clears the
-// deadline and delivery null removes the delivery. Editing a
-// delivery keeps the collected count, clamped to the new
-// required. Status and the collected count are not editable
-// here (PATCH / collected-delta own those).
+// editQuestRequest is the body of PUT /api/quests/{id}, kept
+// handwritten instead of using the generated api.QuestEdit: the
+// three states absent / zero value / null (and the base check
+// below) cannot be told apart through the generated type's nil
+// pointers. It is the quest's content fields, all optional, at
+// least one present. Only the fields present are rewritten;
+// deadline "" clears the deadline and delivery null removes the
+// delivery. Editing a delivery keeps the collected count,
+// clamped to the new required. Status and the collected count
+// are not editable here (PATCH / collected-delta own those).
 //
 // Base optionally carries the values the editor saw for the
 // fields being changed. When present, the server checks them
@@ -233,54 +237,48 @@ func (s *Server) handleEditQuest(w http.ResponseWriter, r *http.Request) {
 		}
 		s.setGenerationHeader(w)
 		s.setFameHeaders(w, applied)
-		writeJSON(w, http.StatusOK, cloneQuests(s.quests[i : i+1])[0])
+		writeJSON(w, http.StatusOK, questToAPI(cloneQuests(s.quests[i : i+1])[0]))
 		return
 	}
 	s.setGenerationHeader(w)
 	writeError(w, http.StatusNotFound, "クエストが見つかりません")
 }
 
-// updateQuestRequest is the body of PATCH /api/quests/{id}:
-// status and collected count only, the contract older versions
-// already implement, so a mixed-version rollout cannot apply
-// half of a newer request. Content editing is PUT (above) and
-// item-bound count moves are POST .../collected-delta (below).
-// collected sets the count (clamped to [0, required]) and
-// collectedDelta moves it relative to the current server-side
-// value; the two are exclusive.
-type updateQuestRequest struct {
-	Status         optional[domain.Status] `json:"status"`
-	Collected      optional[int]           `json:"collected"`
-	CollectedDelta optional[int]           `json:"collectedDelta"`
-}
-
-func (req *updateQuestRequest) anySet() bool {
-	return req.Status.set || req.Collected.set || req.CollectedDelta.set
-}
+// The body of PATCH /api/quests/{id} is the generated
+// api.QuestPatch: status and collected count only, the contract
+// older versions already implement, so a mixed-version rollout
+// cannot apply half of a newer request. Content editing is PUT
+// (above) and item-bound count moves are
+// POST .../collected-delta (below). collected sets the count
+// (clamped to [0, required]) and collectedDelta moves it
+// relative to the current server-side value; the two are
+// exclusive. Absent fields are nil pointers; an explicit null
+// is rejected via hasNullField because the generated type
+// cannot tell it from absent.
 
 func (s *Server) handleUpdateQuest(w http.ResponseWriter, r *http.Request) {
 	body, ok := readBodyLimited(w, r, maxPatchBodyBytes)
 	if !ok {
 		return
 	}
-	var req updateQuestRequest
+	var req api.QuestPatch
 	if err := decodeStrictJSON(body, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "リクエストボディが不正です")
 		return
 	}
-	if !req.anySet() {
-		writeError(w, http.StatusBadRequest, "変更内容がありません")
-		return
-	}
-	if req.Status.null || req.Collected.null || req.CollectedDelta.null {
+	if hasNullField(body, "status", "collected", "collectedDelta") {
 		writeError(w, http.StatusBadRequest, "null は指定できません")
 		return
 	}
-	if req.Collected.set && req.CollectedDelta.set {
+	if req.Status == nil && req.Collected == nil && req.CollectedDelta == nil {
+		writeError(w, http.StatusBadRequest, "変更内容がありません")
+		return
+	}
+	if req.Collected != nil && req.CollectedDelta != nil {
 		writeError(w, http.StatusBadRequest, "collected と collectedDelta は同時に指定できません")
 		return
 	}
-	if req.Status.set && !req.Status.value.Valid() {
+	if req.Status != nil && !req.Status.Valid() {
 		writeError(w, http.StatusBadRequest, "status が不正です")
 		return
 	}
@@ -303,19 +301,19 @@ func (s *Server) handleUpdateQuest(w http.ResponseWriter, r *http.Request) {
 			d := *quest.Delivery
 			quest.Delivery = &d
 		}
-		if req.Collected.set || req.CollectedDelta.set {
+		if req.Collected != nil || req.CollectedDelta != nil {
 			if quest.Delivery == nil {
 				writeError(w, http.StatusBadRequest, "納品クエストではありません")
 				return
 			}
-			if req.Collected.set {
-				quest.Delivery.SetCollected(req.Collected.value)
+			if req.Collected != nil {
+				quest.Delivery.SetCollected(*req.Collected)
 			} else {
-				quest.Delivery.AddCollected(req.CollectedDelta.value)
+				quest.Delivery.AddCollected(*req.CollectedDelta)
 			}
 		}
-		if req.Status.set {
-			quest.Status = req.Status.value
+		if req.Status != nil {
+			quest.Status = domain.Status(*req.Status)
 		}
 		// Completing adds the quest's points to the fame total;
 		// leaving the completed state subtracts them. The
@@ -336,31 +334,29 @@ func (s *Server) handleUpdateQuest(w http.ResponseWriter, r *http.Request) {
 		}
 		s.setGenerationHeader(w)
 		s.setFameHeaders(w, applied)
-		writeJSON(w, http.StatusOK, cloneQuests(s.quests[i : i+1])[0])
+		writeJSON(w, http.StatusOK, questToAPI(cloneQuests(s.quests[i : i+1])[0]))
 		return
 	}
 	s.setGenerationHeader(w)
 	writeError(w, http.StatusNotFound, "クエストが見つかりません")
 }
 
-// collectedDeltaRequest is the body of
-// POST /api/quests/{id}/collected-delta. Item binds the move to
-// the delivery the caller was looking at: if another tab edited
-// the delivery item in the meantime, the move is a 409 instead
-// of silently applying to the new item.
-type collectedDeltaRequest struct {
-	Delta *int    `json:"delta"`
-	Item  *string `json:"item"`
-}
+// The body of POST /api/quests/{id}/collected-delta is the
+// generated api.CollectedDelta. Item binds the move to the
+// delivery the caller was looking at: if another tab edited the
+// delivery item in the meantime, the move is a 409 instead of
+// silently applying to the new item. Both fields are required;
+// hasRequiredFields keeps a missing/null delta from reading as
+// a present 0 through the generated plain int.
 
 func (s *Server) handleCollectedDelta(w http.ResponseWriter, r *http.Request) {
 	body, ok := readBodyLimited(w, r, maxPatchBodyBytes)
 	if !ok {
 		return
 	}
-	var req collectedDeltaRequest
+	var req api.CollectedDelta
 	if err := decodeStrictJSON(body, &req); err != nil ||
-		req.Delta == nil || req.Item == nil || *req.Item == "" {
+		!hasRequiredFields(body, "delta", "item") || req.Item == "" {
 		writeError(w, http.StatusBadRequest, "リクエストボディが不正です")
 		return
 	}
@@ -382,7 +378,7 @@ func (s *Server) handleCollectedDelta(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "納品クエストではありません")
 			return
 		}
-		if quest.Delivery.Item != *req.Item {
+		if quest.Delivery.Item != req.Item {
 			s.setGenerationHeader(w)
 			writeError(w, http.StatusConflict,
 				"納品物が別の画面で変更されています。再読み込みしてください")
@@ -390,7 +386,7 @@ func (s *Server) handleCollectedDelta(w http.ResponseWriter, r *http.Request) {
 		}
 		d := *quest.Delivery
 		quest.Delivery = &d
-		quest.Delivery.AddCollected(*req.Delta)
+		quest.Delivery.AddCollected(req.Delta)
 		s.quests[i] = quest
 		if err := s.saveLocked(); err != nil {
 			s.setGenerationHeader(w)
@@ -398,7 +394,7 @@ func (s *Server) handleCollectedDelta(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.setGenerationHeader(w)
-		writeJSON(w, http.StatusOK, cloneQuests(s.quests[i : i+1])[0])
+		writeJSON(w, http.StatusOK, questToAPI(cloneQuests(s.quests[i : i+1])[0]))
 		return
 	}
 	s.setGenerationHeader(w)

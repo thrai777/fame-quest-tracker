@@ -1,0 +1,8 @@
+# oapi-codegen の生成設定（型のみ）。再生成はリポジトリルートで
+#   go tool oapi-codegen -config api/oapi-codegen.yaml api/openapi.yaml
+# （または go generate ./internal/api/）。生成物はコミットする。
+# output は実行時のカレントディレクトリからの相対パス。
+package: api
+generate:
+  models: true
+output: internal/api/types.gen.go
