@@ -60,12 +60,13 @@ jobs:
                 exit 0
                 ;;
             esac
-            # 必須チェック（go/web/docker/e2e）が全て完了し、失敗があれば終了。
+            # 必須チェック（go/web/docker/e2e/deps）が全て完了し、失敗があれば終了。
             # 同名チェックの再実行で成功があれば失敗とはみなさない。
             FAILED=$(printf '%s' "$JSON" | jq '
               [.statusCheckRollup[] | select(.name == "go" or .name == "web"
-                 or .name == "docker" or .name == "e2e")] as $checks
-              | (["go", "web", "docker", "e2e"]
+                 or .name == "docker" or .name == "e2e"
+                 or .name == "deps")] as $checks
+              | (["go", "web", "docker", "e2e", "deps"]
                  | map(. as $name
                      | [$checks[] | select(.name == $name)] as $runs
                      | {done: ([$runs[] | select(.conclusion != null

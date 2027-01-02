@@ -7,7 +7,7 @@ fame-quest-tracker の構成・認証主体・状態の持ち方・同時実行�
 - API は Go（`net/http`、標準ライブラリ中心）で、フロントエンド（React + TypeScript + Vite、`web/`）のビルド成果物は Docker ビルド時に Go バイナリへ同梱される（`go:embed`）ので、イメージ1つで完結する。
 - 本番は Cloud Run + Neon Postgres。認証は Google ログインで、許可するアカウントは1つだけの**単一ユーザー前提**（複数ユーザー対応は未実装）。
 - ローカル開発は認証なし・JSONファイル保存で動く。
-- API 型の正は `api/openapi.yaml`（OpenAPI）で、Go（`internal/api/`、oapi-codegen）と TypeScript（`web/src/api/`、openapi-typescript）の型はそこから生成してコミットする。再生成は `mise run generate:api`、生成物のずれは CI の go / web ジョブの差分チェックで検出する。認証系（`/auth/*`）と静的配信はブラウザ遷移用で JSON API ではないため OpenAPI の対象外。
+- API 型の正は `api/openapi.yaml`（OpenAPI）で、Go（`internal/api/`、oapi-codegen）と TypeScript（`web/src/api/`、orval）の型はそこから生成してコミットする。再生成は `mise run generate:api`、生成物のずれは CI の go / web ジョブの差分チェックで検出する。認証系（`/auth/*`）と静的配信はブラウザ遷移用で JSON API ではないため OpenAPI の対象外。
 
 ## 認証（Googleログイン）
 

@@ -21,6 +21,6 @@ npm test             # Vitest（純粋ロジックの境界値）
 npm run test:e2e     # Playwright（初回のみ: npx playwright install chromium）
 ```
 
-API 型（`src/api/schema.d.ts`）は `api/openapi.yaml` から生成するので手で編集しない。スキーマを変えたらリポジトリ直下で `mise run generate:api`（TypeScript 側だけなら `mise run generate:api:ts`）を実行して生成物を更新する。
+API 型（`src/api/schema.ts`）は `api/openapi.yaml` から生成するので手で編集しない。スキーマを変えたらリポジトリ直下で `mise run generate:api`（TypeScript 側だけなら `mise run generate:api:ts`）を実行して生成物を更新する。
 
 テストの対象範囲やCIとの対応は [docs/operations.md](../docs/operations.md#テスト) を参照してください。

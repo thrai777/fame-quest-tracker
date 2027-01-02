@@ -3,5 +3,5 @@ package-lock.json
 test-results
 playwright-report
 blob-report
-# openapi-typescript の生成物（再生成で上書きされるため整形しない）
-src/api/schema.d.ts
+# orval の生成物（再生成で上書きされるため整形しない）
+src/api/schema.ts
