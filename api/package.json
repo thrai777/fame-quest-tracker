@@ -1,0 +1,13 @@
+{
+  "name": "fame-quest-tracker-api-tools",
+  "private": true,
+  "version": "0.0.0",
+  "description": "OpenAPI からの型生成ツール。openapi-typescript は TypeScript 5 系のコンパイラ API に依存し、web 側の TypeScript 7 と同居できないため、生成ツールだけをここに分離する",
+  "scripts": {
+    "generate:ts": "openapi-typescript openapi.yaml -o ../web/src/api/schema.d.ts"
+  },
+  "devDependencies": {
+    "openapi-typescript": "^7.13.0",
+    "typescript": "^5.9.3"
+  }
+}

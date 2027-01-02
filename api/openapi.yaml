@@ -1,0 +1,777 @@
+# fame-quest-tracker の JSON API 定義（OpenAPI 3.0.3）。
+#
+# スキーマの正はこのファイル。サーバー（Go）・クライアント（TypeScript）
+# 両側の型はここから生成する（段階移行中。現時点では TypeScript 側のみ）。
+# 認証系（/auth/*）と静的配信はブラウザ遷移用で JSON API ではないため
+# 対象外。概要・競合仕様の説明は README の API 節を参照。
+#
+# サーバー側の厳密検証（未知フィールドの拒否、欠落／null／ゼロ値の区別、
+# ボディ上限 4096 バイト、末尾データの検出）はこの定義では表現しきれない
+# ため、生成型へのデコードも含めてサーバー検証で担保する。
+openapi: 3.0.3
+info:
+  title: fame-quest-tracker API
+  version: 1.0.0
+  description: |
+    人助けクエストと名声ポイントの管理 API。
+
+    - エラー応答はすべて `{"error": "メッセージ"}` 形式。
+    - 変更系リクエストのボディ上限は 4096 バイト（末尾の空白も含む）。
+      未知フィールドを含むボディは 400 で拒否される。
+    - `/api/*` の成功応答と 404 / 409 応答には状態の世代
+      `X-State-Generation` が付く（検証エラー 400・未認証 401 には
+      付かない。500 は場合による）。変更系リクエストでこのヘッダーを
+      送ると、世代が現在のものと異なる場合（全データの置き換え前に
+      開いた画面からの操作）に 409 になる。ヘッダーを付けない
+      呼び出しはそのまま通る。世代ヘッダーの値が整数として
+      読めない場合は 400。
+    - 認証が設定された構成では、未認証の `/api/*` リクエストは
+      401 になる（`/health` は認証対象外）。
+paths:
+  /health:
+    get:
+      operationId: getHealth
+      summary: ヘルスチェック
+      responses:
+        '200':
+          description: 正常
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - status
+                properties:
+                  status:
+                    type: string
+                    enum:
+                      - ok
+  /api/quests:
+    get:
+      operationId: listQuests
+      summary: クエスト一覧
+      responses:
+        '200':
+          description: クエスト一覧
+          headers:
+            X-State-Generation:
+              $ref: '#/components/headers/X-State-Generation'
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Quest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+    post:
+      operationId: createQuest
+      summary: クエスト追加
+      description: |
+        `name` のみ必須で、id と状態（未受注）はサーバーが付ける。
+        納品は集めた個数 0 で始まる。任意の `idempotencyKey` を付けると
+        id がキーから導出され、結果不明の作成を同じキー・同じ内容で
+        再送しても重複せず、既存クエストが 200 で返る。同じキーで
+        内容が違う場合と、作成後に削除されたクエストの再送は 409。
+      parameters:
+        - $ref: '#/components/parameters/StateGeneration'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/QuestCreate'
+      responses:
+        '201':
+          description: 作成したクエスト
+          headers:
+            X-State-Generation:
+              $ref: '#/components/headers/X-State-Generation'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Quest'
+        '200':
+          description: 冪等再送（同じ idempotencyKey・同じ内容）で既存クエストを返す
+          headers:
+            X-State-Generation:
+              $ref: '#/components/headers/X-State-Generation'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Quest'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+  /api/quests/{id}:
+    parameters:
+      - $ref: '#/components/parameters/QuestId'
+    put:
+      operationId: editQuest
+      summary: クエストの編集
+      description: |
+        指定したフィールドだけが書き換わる（少なくとも 1 つの編集
+        フィールドが必要）。`deadline` の空文字は期日クリア、
+        `delivery: null` は納品削除。納品を編集しても集めた個数は
+        保持され、新しい必要数でクランプされる。完了済みクエストの
+        `points` を編集すると名声合計が差分だけ動く。
+
+        任意の `base` に編集開始時点の値を付けると、同じフィールドが
+        先に更新されていた場合に 409 になる（競合検出）。
+      parameters:
+        - $ref: '#/components/parameters/StateGeneration'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/QuestEdit'
+      responses:
+        '200':
+          description: 編集後のクエスト
+          headers:
+            X-State-Generation:
+              $ref: '#/components/headers/X-State-Generation'
+            X-Fame-Total:
+              $ref: '#/components/headers/X-Fame-Total'
+            X-Fame-Delta:
+              $ref: '#/components/headers/X-Fame-Delta'
+            X-Fame-Seq:
+              $ref: '#/components/headers/X-Fame-Seq'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Quest'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+    patch:
+      operationId: updateQuest
+      summary: 状態・納品個数の変更
+      description: |
+        `status` / `collected` / `collectedDelta` の少なくとも 1 つが
+        必要で、`collected` と `collectedDelta` は同時に指定できない。
+        `collected` は絶対値（0〜必要数にクランプ）、`collectedDelta`
+        は現在値からの差分。納品のないクエストへの個数指定は 400。
+        完了にするとクエストの pt が名声合計に自動加算され、完了以外へ
+        戻すと減算される（同じ完了の再送・二重送信では二重加算
+        されない）。
+      parameters:
+        - $ref: '#/components/parameters/StateGeneration'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/QuestPatch'
+      responses:
+        '200':
+          description: 変更後のクエスト
+          headers:
+            X-State-Generation:
+              $ref: '#/components/headers/X-State-Generation'
+            X-Fame-Total:
+              $ref: '#/components/headers/X-Fame-Total'
+            X-Fame-Delta:
+              $ref: '#/components/headers/X-Fame-Delta'
+            X-Fame-Seq:
+              $ref: '#/components/headers/X-Fame-Seq'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Quest'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+    delete:
+      operationId: deleteQuest
+      summary: クエストの削除
+      description: |
+        削除したクエストを 200 で返す。完了済みクエストを削除すると、
+        その pt が名声合計から減算される。
+      parameters:
+        - $ref: '#/components/parameters/StateGeneration'
+      responses:
+        '200':
+          description: 削除したクエスト
+          headers:
+            X-State-Generation:
+              $ref: '#/components/headers/X-State-Generation'
+            X-Fame-Total:
+              $ref: '#/components/headers/X-Fame-Total'
+            X-Fame-Delta:
+              $ref: '#/components/headers/X-Fame-Delta'
+            X-Fame-Seq:
+              $ref: '#/components/headers/X-Fame-Seq'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Quest'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+  /api/quests/{id}/collected-delta:
+    parameters:
+      - $ref: '#/components/parameters/QuestId'
+    post:
+      operationId: updateCollectedDelta
+      summary: 納品個数の差分変更
+      description: |
+        現在値に `delta` を加算する（0〜必要数にクランプ）。`item` は
+        表示していた納品物で、別画面で品目が変わっていたら 409 に
+        なる（旧品目への操作が新品目に適用されない）。納品のない
+        クエストは 400。
+      parameters:
+        - $ref: '#/components/parameters/StateGeneration'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CollectedDelta'
+      responses:
+        '200':
+          description: 変更後のクエスト
+          headers:
+            X-State-Generation:
+              $ref: '#/components/headers/X-State-Generation'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Quest'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+  /api/fame:
+    get:
+      operationId: getFame
+      summary: 名声合計 pt の取得
+      responses:
+        '200':
+          description: 名声合計
+          headers:
+            X-State-Generation:
+              $ref: '#/components/headers/X-State-Generation'
+            X-Fame-Total:
+              $ref: '#/components/headers/X-Fame-Total'
+            X-Fame-Delta:
+              $ref: '#/components/headers/X-Fame-Delta'
+            X-Fame-Seq:
+              $ref: '#/components/headers/X-Fame-Seq'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Fame'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+    put:
+      operationId: putFame
+      summary: 名声合計 pt の手動設定
+      description: |
+        自動加算とずれたときの修正用で、上書き後の自動加算はその値に
+        積み上がる。負値は 0 にクランプされる。
+      parameters:
+        - $ref: '#/components/parameters/StateGeneration'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Fame'
+      responses:
+        '200':
+          description: 設定後の名声合計
+          headers:
+            X-State-Generation:
+              $ref: '#/components/headers/X-State-Generation'
+            X-Fame-Total:
+              $ref: '#/components/headers/X-Fame-Total'
+            X-Fame-Delta:
+              $ref: '#/components/headers/X-Fame-Delta'
+            X-Fame-Seq:
+              $ref: '#/components/headers/X-Fame-Seq'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Fame'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+  /api/date:
+    get:
+      operationId: getDate
+      summary: 現在のゲーム内日付の取得
+      responses:
+        '200':
+          description: 現在のゲーム内日付（未設定は空文字）
+          headers:
+            X-State-Generation:
+              $ref: '#/components/headers/X-State-Generation'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GameDate'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+    put:
+      operationId: putDate
+      summary: 現在のゲーム内日付の設定
+      description: 空文字でクリア（期日アラートが止まる）。
+      parameters:
+        - $ref: '#/components/parameters/StateGeneration'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GameDate'
+      responses:
+        '200':
+          description: 設定後のゲーム内日付
+          headers:
+            X-State-Generation:
+              $ref: '#/components/headers/X-State-Generation'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GameDate'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+  /api/export:
+    get:
+      operationId: exportData
+      summary: 全データの JSON ダウンロード
+      description: |
+        手元バックアップ用のダウンロード応答。中身は保存形式（状態
+        JSON）そのもので、API スキーマとは別物のため内部形式は
+        ここでは固定しない。
+      responses:
+        '200':
+          description: 全データ JSON（ダウンロード）
+          headers:
+            X-State-Generation:
+              $ref: '#/components/headers/X-State-Generation'
+            Content-Disposition:
+              description: attachment としてダウンロードさせる
+              schema:
+                type: string
+                example: attachment; filename="fame-quest-tracker.json"
+          content:
+            application/json:
+              schema:
+                # 保存形式そのものなので内部形式は固定しない
+                type: object
+                additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+components:
+  parameters:
+    QuestId:
+      name: id
+      in: path
+      required: true
+      description: クエスト id（サーバー生成）
+      schema:
+        type: string
+        pattern: '^[A-Za-z0-9][A-Za-z0-9._-]*$'
+    StateGeneration:
+      name: X-State-Generation
+      in: header
+      required: false
+      description: |
+        直前の応答で受け取った状態の世代。現在の世代と異なる場合は
+        409、整数として読めない場合は 400。付けなければ検査しない。
+      schema:
+        type: integer
+        format: int64
+  headers:
+    X-State-Generation:
+      description: |
+        状態の世代。全データが置き換わったときにだけ変わる。
+        変更系リクエストにこの値を付けると、置換前の画面からの
+        変更を 409 で弾ける。
+      schema:
+        type: integer
+        format: int64
+    X-Fame-Total:
+      description: 変更後の名声合計 pt
+      schema:
+        type: integer
+        format: int64
+        minimum: 0
+        maximum: 1000000000
+    X-Fame-Delta:
+      description: その変更で名声合計が動いた分（名声が動かない変更では 0）
+      schema:
+        type: integer
+        format: int64
+    X-Fame-Seq:
+      description: |
+        名声スナップショットの順序。応答が逆順に届いても古い合計で
+        表示を巻き戻さないために使う。
+      schema:
+        type: integer
+        format: int64
+  responses:
+    BadRequest:
+      description: リクエストが不正（検証エラー、ボディ上限超過など）
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unauthorized:
+      description: 認証が必要（認証が設定された構成のみ）
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotFound:
+      description: クエストが見つからない
+      headers:
+        X-State-Generation:
+          $ref: '#/components/headers/X-State-Generation'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Conflict:
+      description: |
+        競合（世代不一致、編集の base 不一致、納品物の変更、
+        冪等キーの内容違い・削除後再送、保存時の版競合など）。
+        クライアントは再読み込みしてからやり直す。
+      headers:
+        X-State-Generation:
+          $ref: '#/components/headers/X-State-Generation'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    InternalServerError:
+      description: サーバー側の失敗（保存・再同期など）
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+  schemas:
+    QuestStatus:
+      type: string
+      description: クエストの状態
+      enum:
+        - not_accepted
+        - in_progress
+        - completed
+        - failed
+    Delivery:
+      type: object
+      additionalProperties: false
+      description: 納品の進捗（例：野菜 16/30）
+      required:
+        - item
+        - collected
+        - required
+      properties:
+        item:
+          type: string
+          minLength: 1
+          description: 納品物
+        collected:
+          type: integer
+          minimum: 0
+          description: 集めた個数（必要数以下にクランプされる）
+        required:
+          type: integer
+          minimum: 1
+          description: 必要な個数
+    DeliveryInput:
+      type: object
+      additionalProperties: false
+      nullable: true
+      description: |
+        作成・編集で指定する納品。集めた個数は受け付けない
+        （編集時は保持され、新しい必要数でクランプされる）。
+        null の意味は文脈で変わる。作成では省略と同じ扱い、
+        編集では納品の削除、編集の base では「編集開始時点で
+        納品がなかった」ことを表す。
+      required:
+        - item
+        - required
+      properties:
+        item:
+          type: string
+          minLength: 1
+          description: 納品物
+        required:
+          type: integer
+          minimum: 1
+          description: 必要な個数
+    Quest:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - name
+        - points
+        - route
+        - status
+      properties:
+        id:
+          type: string
+          pattern: '^[A-Za-z0-9][A-Za-z0-9._-]*$'
+          description: サーバー生成の id
+        name:
+          type: string
+          minLength: 1
+          description: クエスト名
+        points:
+          type: integer
+          minimum: 0
+          maximum: 1000000000
+          description: 名声ポイント
+        route:
+          type: string
+          description: ルート名（例：カイ編）。空文字もあり得る
+        deadline:
+          type: string
+          description: |
+            ゲーム内期日（例：9/1、月 1〜12・日 1〜30、先行ゼロなし）。
+            期日なしのときは省略される。期日検証が入る前の旧データでは
+            自由形式の値（「未定」など）がそのまま返ることがある。
+        status:
+          $ref: '#/components/schemas/QuestStatus'
+        note:
+          type: string
+          description: メモ。空のときは省略される
+        delivery:
+          $ref: '#/components/schemas/Delivery'
+    QuestCreate:
+      type: object
+      additionalProperties: false
+      description: |
+        クエスト追加のボディ。`name` のみ必須で、省略した項目は
+        ゼロ値・空文字になる。省略可能な項目の明示的な null も
+        省略と同じ扱い。`deadline` の空文字は期日なし。
+        日付の先行ゼロは受け付けて正規化される。
+      required:
+        - name
+      properties:
+        name:
+          type: string
+          minLength: 1
+        points:
+          type: integer
+          nullable: true
+          minimum: 0
+          maximum: 1000000000
+        route:
+          type: string
+          nullable: true
+        deadline:
+          type: string
+          nullable: true
+          description: ゲーム内期日（例：9/1）。空文字は期日なし
+        note:
+          type: string
+          nullable: true
+        delivery:
+          $ref: '#/components/schemas/DeliveryInput'
+        idempotencyKey:
+          type: string
+          nullable: true
+          maxLength: 128
+          pattern: '^[A-Za-z0-9][A-Za-z0-9._-]*$'
+          description: |
+            任意の冪等キー。id がキーから導出され、同じキー・同じ
+            内容の再送は既存クエストを 200 で返す。
+    QuestEdit:
+      type: object
+      additionalProperties: false
+      description: |
+        クエスト編集（PUT）のボディ。指定したフィールドだけが
+        書き換わり、少なくとも 1 つの編集フィールドが必要。
+        `deadline` の空文字は期日クリア、`delivery: null` は納品
+        削除。`delivery` 以外への明示的な null は 400。日付の
+        先行ゼロは受け付けて正規化される。
+
+        `base` は編集開始時点の値（変更するフィールド分）で、
+        現在値と照合して不一致なら 409 になる。`base.delivery` の
+        null は「編集開始時点で納品がなかった」ことを表す。
+      properties:
+        name:
+          type: string
+          minLength: 1
+        points:
+          type: integer
+          minimum: 0
+          maximum: 1000000000
+        route:
+          type: string
+        deadline:
+          type: string
+          description: ゲーム内期日（例：9/1）。空文字でクリア
+        note:
+          type: string
+        delivery:
+          $ref: '#/components/schemas/DeliveryInput'
+        base:
+          $ref: '#/components/schemas/QuestEditBase'
+    QuestEditBase:
+      type: object
+      additionalProperties: false
+      nullable: true
+      description: |
+        編集開始時点の値（変更するフィールド分）。現在値と照合され、
+        同じフィールドが先に更新されていたら 409 になる。null は
+        照合なし。`delivery: null` は「編集開始時点で納品が
+        なかった」ことを表し、`delivery` 以外のフィールドの null は
+        現在値と一致しないため 409 になる。納品の照合は品目と
+        必要数のみで、集めた個数は対象外。
+      properties:
+        name:
+          type: string
+          nullable: true
+        points:
+          type: integer
+          nullable: true
+        route:
+          type: string
+          nullable: true
+        deadline:
+          type: string
+          nullable: true
+          description: 編集開始時点の期日（期日なしは空文字）
+        note:
+          type: string
+          nullable: true
+        delivery:
+          type: object
+          additionalProperties: false
+          nullable: true
+          description: |
+            編集開始時点の納品（品目と必要数のみ照合）。null は
+            納品がなかったことを表す。item / required の欠落や
+            null は現在値と一致しないため 409 になる。
+          properties:
+            item:
+              type: string
+              nullable: true
+            required:
+              type: integer
+              nullable: true
+    QuestPatch:
+      type: object
+      additionalProperties: false
+      description: |
+        状態・納品個数の変更（PATCH）のボディ。少なくとも 1 つが
+        必要で、`collected` と `collectedDelta` は同時に指定
+        できない。明示的な null は 400。
+      properties:
+        status:
+          $ref: '#/components/schemas/QuestStatus'
+        collected:
+          type: integer
+          description: 集めた個数の絶対値（0〜必要数にクランプされる）
+        collectedDelta:
+          type: integer
+          description: 集めた個数の差分（0〜必要数にクランプされる）
+    CollectedDelta:
+      type: object
+      additionalProperties: false
+      description: 納品個数の差分変更のボディ
+      required:
+        - delta
+        - item
+      properties:
+        delta:
+          type: integer
+          description: 個数の差分（0〜必要数にクランプされる）
+        item:
+          type: string
+          minLength: 1
+          description: 表示していた納品物（現在の品目と違うと 409）
+    Fame:
+      type: object
+      additionalProperties: false
+      required:
+        - total
+      properties:
+        total:
+          type: integer
+          maximum: 1000000000
+          description: |
+            名声合計 pt。応答は 0 以上。PUT で負値を送ると
+            0 にクランプされる。
+    GameDate:
+      type: object
+      additionalProperties: false
+      required:
+        - date
+      properties:
+        date:
+          type: string
+          description: |
+            現在のゲーム内日付（例：7/29、月 1〜12・日 1〜30）。
+            空文字は未設定（PUT ではクリア）。PUT の先行ゼロは
+            受け付けて正規化される。GET では、検証が入る前の
+            旧データの自由形式の値がそのまま返ることがある。
+    Error:
+      type: object
+      additionalProperties: false
+      required:
+        - error
+      properties:
+        error:
+          type: string
+          description: エラーメッセージ

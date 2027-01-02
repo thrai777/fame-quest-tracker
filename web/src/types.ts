@@ -1,21 +1,11 @@
-// Go 側の internal/domain の型に対応するフロントエンドの型定義。
+// api/openapi.yaml から生成した型（src/api/schema.d.ts）のエイリアス。
+// スキーマを変えるときは api/openapi.yaml を直し、web/ で
+// `npm run generate:api` を実行して生成物を更新する。
 
-export type QuestStatus =
-  'not_accepted' | 'in_progress' | 'completed' | 'failed'
+import type { components } from './api/schema'
 
-export interface Delivery {
-  item: string
-  collected: number
-  required: number
-}
+export type QuestStatus = components['schemas']['QuestStatus']
 
-export interface Quest {
-  id: string
-  name: string
-  points: number
-  route: string
-  deadline?: string
-  status: QuestStatus
-  note?: string
-  delivery?: Delivery
-}
+export type Delivery = components['schemas']['Delivery']
+
+export type Quest = components['schemas']['Quest']

@@ -1,4 +1,12 @@
+import type { components } from './api/schema'
 import type { Quest, QuestStatus } from './types'
+
+// リクエスト／レスポンスの型は api/openapi.yaml から生成した型を使う
+// （src/api/schema.d.ts）。fetch ラッパー自体（世代ヘッダーの保持、
+// 401 リダイレクト、名声ヘッダーの解釈、ConflictError）は手書き。
+type ApiError = components['schemas']['Error']
+type Fame = components['schemas']['Fame']
+type GameDate = components['schemas']['GameDate']
 
 export class ConflictError extends Error {
   constructor() {
@@ -17,26 +25,14 @@ export async function fetchQuests(signal?: AbortSignal): Promise<Quest[]> {
   return (await res.json()) as Quest[]
 }
 
-export interface QuestPatch {
-  status?: QuestStatus
-  collected?: number
-  collectedDelta?: number
-}
+export type QuestPatch = components['schemas']['QuestPatch']
 
-export interface QuestEdit {
-  // 編集フィールド。指定したものだけが書き換わる。deadline は
-  // 空文字でクリア、delivery は null で納品を削除する
-  name?: string
-  points?: number
-  route?: string
-  deadline?: string
-  note?: string
-  delivery?: { item: string; required: number } | null
-  // 編集開始時点の値（変更するフィールド分）。サーバー側で
-  // 現在値と照合され、同じフィールドが先に更新されていたら
-  // 409になる（2タブ同時編集の後勝ち上書き防止）
-  base?: Omit<QuestEdit, 'base'>
-}
+// 編集フィールド。指定したものだけが書き換わる。deadline は空文字で
+// クリア、delivery は null で納品を削除する。base は編集開始時点の値
+// （変更するフィールド分）で、サーバー側で現在値と照合され、同じ
+// フィールドが先に更新されていたら 409 になる（2タブ同時編集の
+// 後勝ち上書き防止）
+export type QuestEdit = components['schemas']['QuestEdit']
 
 // 認証はGoogleログインのセッションCookie（同一オリジンなので
 // fetchに自動で付く）。セッション切れで401が返ったらログインへ。
@@ -128,9 +124,9 @@ async function patchQuest(
     throw new ConflictError()
   }
   if (!res.ok) {
-    const data = (await res.json().catch(() => null)) as {
-      error?: string
-    } | null
+    const data = (await res
+      .json()
+      .catch(() => null)) as Partial<ApiError> | null
     throw new Error(
       data?.error ?? `クエストの更新に失敗しました (HTTP ${res.status})`,
     )
@@ -138,17 +134,14 @@ async function patchQuest(
   return { quest: (await res.json()) as Quest, ...fameFromHeaders(res) }
 }
 
-export interface NewQuest {
-  name: string
-  points: number
-  route: string
-  deadline?: string
-  note?: string
-  delivery?: { item: string; required: number }
-  // 結果不明の作成を再送しても重複しないよう、同じ送信内容には
-  // 同じキーを付ける（サーバーがキーからidを導出する）
-  idempotencyKey?: string
-}
+// idempotencyKey は、結果不明の作成を再送しても重複しないよう同じ
+// 送信内容に同じキーを付けるためのもの（サーバーがキーから id を
+// 導出する）。API 上は points / route も省略可能だが、渡し忘れを
+// 型で検出できるようフロント側では必須にする
+export type NewQuest = Omit<
+  components['schemas']['QuestCreate'],
+  'points' | 'route'
+> & { points: number; route: string }
 
 // クエストを新規作成する。id と status（未受注）はサーバーが付ける。
 export async function createQuest(input: NewQuest): Promise<Quest> {
@@ -164,9 +157,9 @@ export async function createQuest(input: NewQuest): Promise<Quest> {
   }
   if (!res.ok) {
     // サーバーのエラーメッセージ（バリデーション理由）をそのまま出す
-    const data = (await res.json().catch(() => null)) as {
-      error?: string
-    } | null
+    const data = (await res
+      .json()
+      .catch(() => null)) as Partial<ApiError> | null
     throw new Error(
       data?.error ?? `クエストの作成に失敗しました (HTTP ${res.status})`,
     )
@@ -193,9 +186,9 @@ export async function editQuest(
     throw new ConflictError()
   }
   if (!res.ok) {
-    const data = (await res.json().catch(() => null)) as {
-      error?: string
-    } | null
+    const data = (await res
+      .json()
+      .catch(() => null)) as Partial<ApiError> | null
     throw new Error(
       data?.error ?? `クエストの編集に失敗しました (HTTP ${res.status})`,
     )
@@ -216,9 +209,9 @@ export async function deleteQuest(id: string): Promise<QuestMutationResult> {
     throw new ConflictError()
   }
   if (!res.ok) {
-    const data = (await res.json().catch(() => null)) as {
-      error?: string
-    } | null
+    const data = (await res
+      .json()
+      .catch(() => null)) as Partial<ApiError> | null
     throw new Error(
       data?.error ?? `クエストの削除に失敗しました (HTTP ${res.status})`,
     )
@@ -263,9 +256,9 @@ export async function updateQuestCollectedDelta(
     throw new ConflictError()
   }
   if (!res.ok) {
-    const data = (await res.json().catch(() => null)) as {
-      error?: string
-    } | null
+    const data = (await res
+      .json()
+      .catch(() => null)) as Partial<ApiError> | null
     throw new Error(
       data?.error ?? `クエストの更新に失敗しました (HTTP ${res.status})`,
     )
@@ -280,7 +273,7 @@ export async function fetchFameTotal(): Promise<FameSnapshot> {
   if (!res.ok) {
     throw new Error(`名声合計の取得に失敗しました (HTTP ${res.status})`)
   }
-  const data = (await res.json()) as { total: number }
+  const data = (await res.json()) as Fame
   if (!Number.isSafeInteger(data.total)) {
     throw new Error('名声合計の取得に失敗しました（値が範囲外です）')
   }
@@ -301,7 +294,7 @@ export async function updateFameTotal(total: number): Promise<FameSnapshot> {
   if (!res.ok) {
     throw new Error(`名声合計の保存に失敗しました (HTTP ${res.status})`)
   }
-  const data = (await res.json()) as { total: number }
+  const data = (await res.json()) as Fame
   if (!Number.isSafeInteger(data.total)) {
     throw new Error('名声合計の保存に失敗しました（値が範囲外です）')
   }
@@ -315,7 +308,7 @@ export async function fetchCurrentDate(): Promise<string> {
   if (!res.ok) {
     throw new Error(`ゲーム内日付の取得に失敗しました (HTTP ${res.status})`)
   }
-  const data = (await res.json()) as { date: string }
+  const data = (await res.json()) as GameDate
   return data.date
 }
 
