@@ -111,7 +111,7 @@ func (s *Server) handleCreateQuest(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "リクエストボディが不正です")
 		return
 	}
-	if req.Name == "" {
+	if req.Name == "" || !hasRequiredFields(body, "name") {
 		writeError(w, http.StatusBadRequest, "name が必要です")
 		return
 	}
@@ -141,10 +141,12 @@ func (s *Server) handleCreateQuest(w http.ResponseWriter, r *http.Request) {
 		quest.Deadline = d.String()
 	}
 	if req.Delivery != nil {
-		// Item/Required are plain values in the generated type,
-		// so a missing or null field arrives as ""/0 and is
-		// rejected here just like an explicit empty value.
-		if req.Delivery.Item == "" || req.Delivery.Required < 1 {
+		// Item/Required are plain values in the generated type:
+		// a missing field arrives as ""/0, and a null after a
+		// value leaves the value in place, so presence is
+		// checked on the raw body as well.
+		if req.Delivery.Item == "" || req.Delivery.Required < 1 ||
+			!hasNestedRequiredFields(body, "delivery", "item", "required") {
 			writeError(w, http.StatusBadRequest, "delivery が不正です")
 			return
 		}

@@ -108,22 +108,24 @@ func decodeStrictJSON(body []byte, v any) error {
 	return nil
 }
 
-// bodyFields returns the top-level fields of a JSON object body,
-// keyed by lower-cased field name. Keys are read in body order
-// and a duplicated field keeps its last occurrence, matching how
-// the struct decode into the generated types resolves duplicates
-// and case variants (encoding/json matches field names
-// case-insensitively, so {"TOTAL":5} filled the old pointer
-// field and must keep counting as a present total). A
-// non-object body (including null) yields no fields. Callers
-// have already strict-decoded the body, so it is one JSON value.
-func bodyFields(body []byte) map[string]json.RawMessage {
-	dec := json.NewDecoder(bytes.NewReader(body))
+// bodyField is one top-level (or nested-object) field of a JSON
+// object body, in body order.
+type bodyField struct {
+	name string
+	raw  json.RawMessage
+}
+
+// objectFields returns the fields of a JSON object in body
+// order. A non-object value (including null) yields no fields.
+// Callers have already strict-decoded the body, so it is one
+// JSON value.
+func objectFields(data []byte) []bodyField {
+	dec := json.NewDecoder(bytes.NewReader(data))
 	tok, err := dec.Token()
 	if err != nil || tok != json.Delim('{') {
 		return nil
 	}
-	fields := map[string]json.RawMessage{}
+	var fields []bodyField
 	for dec.More() {
 		keyTok, err := dec.Token()
 		if err != nil {
@@ -137,21 +139,43 @@ func bodyFields(body []byte) map[string]json.RawMessage {
 		if err := dec.Decode(&raw); err != nil {
 			return nil
 		}
-		fields[strings.ToLower(key)] = raw
+		fields = append(fields, bodyField{name: key, raw: raw})
 	}
 	return fields
 }
 
-// hasRequiredFields reports whether every named field is present
-// with a non-null value. The generated request types use plain
-// values for required fields (api.Fame.Total, api.GameDate.Date,
-// api.CollectedDelta.Delta), which cannot tell a missing or null
-// field from a present zero value; this check keeps the strict
-// missing/null rejection the handwritten pointer fields had.
+// lastField returns the raw value of the last field matching
+// name. Matching uses strings.EqualFold because encoding/json
+// matches struct fields case-insensitively with Unicode folding
+// ({"TOTAL":5} and {"\u017ftatus":null} both fill their struct
+// field), and a duplicated field keeps its last occurrence in
+// the struct decode; the presence checks below must resolve
+// names exactly the same way or a trailing null could hide
+// behind an earlier value or a folded spelling.
+func lastField(fields []bodyField, name string) (json.RawMessage, bool) {
+	var raw json.RawMessage
+	found := false
+	for _, f := range fields {
+		if strings.EqualFold(f.name, name) {
+			raw, found = f.raw, true
+		}
+	}
+	return raw, found
+}
+
+// hasRequiredFields reports whether every named top-level field
+// is present with a non-null value. The generated request types
+// use plain values for required fields (api.QuestCreate.Name,
+// api.Fame.Total, api.GameDate.Date, api.CollectedDelta.Delta),
+// which cannot tell a missing or null field from a present zero
+// value — and a null after a value ({"name":"x","name":null})
+// leaves the earlier value in place. This check keeps the
+// strict missing/null rejection the handwritten pointer fields
+// had.
 func hasRequiredFields(body []byte, names ...string) bool {
-	fields := bodyFields(body)
+	fields := objectFields(body)
 	for _, name := range names {
-		raw, ok := fields[strings.ToLower(name)]
+		raw, ok := lastField(fields, name)
 		if !ok || string(raw) == "null" {
 			return false
 		}
@@ -159,14 +183,41 @@ func hasRequiredFields(body []byte, names ...string) bool {
 	return true
 }
 
-// hasNullField reports whether any named field is present with an
-// explicit null. The generated api.QuestPatch collapses absent
-// and null into one nil pointer, but PATCH rejects null instead
-// of treating it as "leave unchanged".
-func hasNullField(body []byte, names ...string) bool {
-	fields := bodyFields(body)
+// hasNestedRequiredFields is hasRequiredFields for the fields of
+// a nested object (the delivery of a quest creation). A
+// duplicated parent object merges into the same struct in the
+// decode, so fields are resolved across every occurrence in
+// body order; a null parent resets the merged fields, matching
+// the pointer going nil before a later object refills it.
+func hasNestedRequiredFields(body []byte, parent string, names ...string) bool {
+	var merged []bodyField
+	for _, f := range objectFields(body) {
+		if !strings.EqualFold(f.name, parent) {
+			continue
+		}
+		if string(f.raw) == "null" {
+			merged = nil
+			continue
+		}
+		merged = append(merged, objectFields(f.raw)...)
+	}
 	for _, name := range names {
-		if raw, ok := fields[strings.ToLower(name)]; ok && string(raw) == "null" {
+		raw, ok := lastField(merged, name)
+		if !ok || string(raw) == "null" {
+			return false
+		}
+	}
+	return true
+}
+
+// hasNullField reports whether any named top-level field's last
+// occurrence is an explicit null. The generated api.QuestPatch
+// collapses absent and null into one nil pointer, but PATCH
+// rejects null instead of treating it as "leave unchanged".
+func hasNullField(body []byte, names ...string) bool {
+	fields := objectFields(body)
+	for _, name := range names {
+		if raw, ok := lastField(fields, name); ok && string(raw) == "null" {
 			return true
 		}
 	}
